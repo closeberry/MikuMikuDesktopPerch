@@ -76,6 +76,8 @@
 #include <crtdbg.h>
 #include <dbghelp.h>
 #pragma comment(lib,"dbghelp.lib")
+#include <dwmapi.h>
+#pragma comment(lib,"dwmapi.lib")
 #include <cstdlib>
 #include <cmath>
 #include <cstdarg>
@@ -6786,8 +6788,37 @@ namespace
         }
     }
 
-    bool IsFullscreenAppActive()
+    // Another program's window over the whole of a monitor. The desktop itself, windows not on
+    // screen, overlays that clicks pass through and maximized windows don't count.
+    BOOL CALLBACK FindCoveringWindow(HWND window,LPARAM found)
     {
+        if(!IsWindowVisible(window)||IsIconic(window))return TRUE;
+        if(window==GetShellWindow()||window==GetDesktopWindow())return TRUE;
+        DWORD process=0;
+        GetWindowThreadProcessId(window,&process);
+        if(process==GetCurrentProcessId())return TRUE;
+        if(GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_TRANSPARENT)return TRUE;
+        // On a monitor without a taskbar a maximized window reaches past every edge.
+        if(IsZoomed(window)&&(GetWindowLongPtrW(window,GWL_STYLE)&WS_CAPTION)==WS_CAPTION)return TRUE;
+        DWORD cloaked=0;   // on another virtual desktop, or a suspended app's
+        if(SUCCEEDED(DwmGetWindowAttribute(window,DWMWA_CLOAKED,&cloaked,sizeof(cloaked)))&&cloaked)return TRUE;
+        wchar_t name[16]{};   // a second desktop window, behind the icons
+        GetClassNameW(window,name,static_cast<int>(std::size(name)));
+        if(!wcscmp(name,L"Progman")||!wcscmp(name,L"WorkerW"))return TRUE;
+        RECT rect{};
+        MONITORINFO info{sizeof(info)};
+        const HMONITOR monitor=MonitorFromWindow(window,MONITOR_DEFAULTTONULL);
+        if(!monitor||!GetWindowRect(window,&rect)||!GetMonitorInfoW(monitor,&info))return TRUE;
+        const RECT& screen=info.rcMonitor;
+        if(rect.left>screen.left||rect.top>screen.top||rect.right<screen.right||rect.bottom<screen.bottom)return TRUE;
+        *reinterpret_cast<HWND*>(found)=window;
+        return FALSE;
+    }
+
+    // `covering` gets the window the answer rests on, when it rests on one.
+    bool IsFullscreenAppActive(HWND& covering)
+    {
+        covering=nullptr;
         // With no other window open, one of ours comes to the front, and a character's window
         // spans the screen: Windows then reports it as a full-screen app, and she hid from herself.
         if(HWND front=GetForegroundWindow())
@@ -6798,7 +6829,31 @@ namespace
         }
         QUERY_USER_NOTIFICATION_STATE state{};
         if(FAILED(SHQueryUserNotificationState(&state)))return false;
-        return state==QUNS_BUSY||state==QUNS_RUNNING_D3D_FULL_SCREEN||state==QUNS_PRESENTATION_MODE;
+        if(state==QUNS_RUNNING_D3D_FULL_SCREEN||state==QUNS_PRESENTATION_MODE)return true;
+        if(state!=QUNS_BUSY)return false;
+        // Windows also says "busy" with only the desktop or the taskbar in front, with nothing
+        // full-screen to be seen (a user's report: closing a window hid her).
+        EnumWindows(FindCoveringWindow,reinterpret_cast<LPARAM>(&covering));
+        return covering!=nullptr;
+    }
+
+    // For the log: a window's class, program and place.
+    std::wstring DescribeWindow(HWND window)
+    {
+        wchar_t name[64]{},path[MAX_PATH]{};
+        GetClassNameW(window,name,static_cast<int>(std::size(name)));
+        DWORD process=0,length=static_cast<DWORD>(std::size(path));
+        GetWindowThreadProcessId(window,&process);
+        if(HANDLE handle=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,process))
+        {
+            if(!QueryFullProcessImageNameW(handle,0,path,&length))path[0]=0;
+            CloseHandle(handle);
+        }
+        RECT rect{};
+        GetWindowRect(window,&rect);
+        const std::wstring program=std::filesystem::path(path).filename().wstring();
+        return std::wstring(name)+L" of "+(program.empty()?L"?":program)+L" at "+std::to_wstring(rect.left)+L","+std::to_wstring(rect.top)
+            +L"-"+std::to_wstring(rect.right)+L","+std::to_wstring(rect.bottom);
     }
 
     double Seconds(LARGE_INTEGER a,LARGE_INTEGER b,LARGE_INTEGER frequency)
@@ -8147,13 +8202,15 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
         if(Seconds(lastFullscreenCheck,now,frequency)>2.0)
         {
             lastFullscreenCheck=now;
-            const bool fullscreen=IsFullscreenAppActive();
+            HWND covering=nullptr;
+            const bool fullscreen=IsFullscreenAppActive(covering);
             if(fullscreen!=app.paused)
             {
                 app.paused=fullscreen;
                 wchar_t foreground[64]{};
                 if(HWND front=GetForegroundWindow())GetClassNameW(front,foreground,static_cast<int>(std::size(foreground)));
                 Log(L"full-screen app %s: characters %s (foreground window: %s)",fullscreen?L"reported":L"gone",fullscreen?L"hidden":L"shown",foreground);
+                if(covering)Log(L"  covering a monitor: %s",DescribeWindow(covering).c_str());
                 for(const auto& m:app.mascots)if(!m->inDungeon&&!m->inMahjong&&!m->inAirHockey&&!m->inTableTennis&&!m->inBowling&&!m->inHanafuda&&!m->inOthello&&!m->inGomoku&&!m->inShogi&&!m->inHexWar&&!m->inBlackjack&&!m->inOldMaid&&!m->inPoker&&!m->inGinRummy&&!m->inBlockTower&&!m->inPageOne&&!m->inChess&&!m->inSolitaire&&!m->inForts&&!m->inRuins&&!m->inGolf)
                 {
                     ShowWindow(m->hwnd,fullscreen?SW_HIDE:SW_SHOWNOACTIVATE);
