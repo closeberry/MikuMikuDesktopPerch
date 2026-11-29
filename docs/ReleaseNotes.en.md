@@ -2,6 +2,16 @@
 
 [日本語](ReleaseNotes.md)
 
+## 1.7.10
+
+### New
+
+- **Do not hide for full-screen apps**: a new setting under Motion and display. When on, she stays shown while a full-screen app runs (off by default)
+
+### Fixed
+
+- The window of the NVIDIA overlay could be taken for a full-screen app, hiding the character. Windows that only lie over the screen are no longer counted
+
 ## 1.7.9
 
 ### Fixed
