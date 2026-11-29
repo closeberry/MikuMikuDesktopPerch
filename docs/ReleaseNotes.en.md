@@ -2,6 +2,12 @@
 
 [日本語](ReleaseNotes.md)
 
+## 1.7.9
+
+### Fixed
+
+- Addressed the character hiding with no full-screen app, for example when closing a window with "×" left the desktop in front. She now hides only when a window really covers the whole screen
+
 ## 1.7.8
 
 ### Fixed
