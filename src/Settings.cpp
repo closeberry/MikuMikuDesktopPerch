@@ -150,6 +150,7 @@ namespace MikuMikuDesktopPerch
         windowMode=ReadInt(path,L"WindowMode",windowMode?1:0)!=0;
         stayPut=ReadInt(path,L"StayPut",stayPut?1:0)!=0;
         noDoze=ReadInt(path,L"NoDoze",noDoze?1:0)!=0;
+        stayInFullScreen=ReadInt(path,L"StayInFullScreen",stayInFullScreen?1:0)!=0;
         chatEndpoint=ReadString(path,L"ChatEndpoint",chatEndpoint);
         chatModel=ReadString(path,L"ChatModel",chatModel);
         userName=ReadString(path,L"UserName",userName);
@@ -247,6 +248,7 @@ namespace MikuMikuDesktopPerch
         WriteString(path,L"WindowMode",windowMode?L"1":L"0");
         WriteString(path,L"StayPut",stayPut?L"1":L"0");
         WriteString(path,L"NoDoze",noDoze?L"1":L"0");
+        WriteString(path,L"StayInFullScreen",stayInFullScreen?L"1":L"0");
         WriteString(path,L"ChatEndpoint",chatEndpoint);
         WriteString(path,L"ChatModel",chatModel);
         WriteString(path,L"UserName",userName);

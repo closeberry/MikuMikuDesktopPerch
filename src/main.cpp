@@ -1898,6 +1898,7 @@ namespace
         current.breath=s.breath;
         current.lookAtMouse=s.lookAtMouse;
         current.noDoze=s.noDoze;
+        current.stayInFullScreen=s.stayInFullScreen;
         current.selfShadow=s.selfShadow;
         current.lightAzimuth=s.lightAzimuth;
         current.lightElevation=s.lightElevation;
@@ -6789,7 +6790,7 @@ namespace
     }
 
     // Another program's window over the whole of a monitor. The desktop itself, windows not on
-    // screen, overlays that clicks pass through and maximized windows don't count.
+    // screen, overlays (clicks pass through, or never activated) and maximized windows don't count.
     BOOL CALLBACK FindCoveringWindow(HWND window,LPARAM found)
     {
         if(!IsWindowVisible(window)||IsIconic(window))return TRUE;
@@ -6797,14 +6798,17 @@ namespace
         DWORD process=0;
         GetWindowThreadProcessId(window,&process);
         if(process==GetCurrentProcessId())return TRUE;
-        if(GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_TRANSPARENT)return TRUE;
+        // NVIDIA's overlay lies over the whole screen all the time (a user's log): one is never
+        // activated, which a game or a presentation is.
+        if(GetWindowLongPtrW(window,GWL_EXSTYLE)&(WS_EX_TRANSPARENT|WS_EX_NOACTIVATE))return TRUE;
         // On a monitor without a taskbar a maximized window reaches past every edge.
         if(IsZoomed(window)&&(GetWindowLongPtrW(window,GWL_STYLE)&WS_CAPTION)==WS_CAPTION)return TRUE;
         DWORD cloaked=0;   // on another virtual desktop, or a suspended app's
         if(SUCCEEDED(DwmGetWindowAttribute(window,DWMWA_CLOAKED,&cloaked,sizeof(cloaked)))&&cloaked)return TRUE;
-        wchar_t name[16]{};   // a second desktop window, behind the icons
+        wchar_t name[32]{};
         GetClassNameW(window,name,static_cast<int>(std::size(name)));
-        if(!wcscmp(name,L"Progman")||!wcscmp(name,L"WorkerW"))return TRUE;
+        // The desktop's other window, behind the icons; and the overlay by name, whatever its styles.
+        if(!wcscmp(name,L"Progman")||!wcscmp(name,L"WorkerW")||!wcscmp(name,L"CEF-OSC-WIDGET"))return TRUE;
         RECT rect{};
         MONITORINFO info{sizeof(info)};
         const HMONITOR monitor=MonitorFromWindow(window,MONITOR_DEFAULTTONULL);
@@ -8203,7 +8207,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
         {
             lastFullscreenCheck=now;
             HWND covering=nullptr;
-            const bool fullscreen=IsFullscreenAppActive(covering);
+            const bool fullscreen=!app.settings.stayInFullScreen&&IsFullscreenAppActive(covering);
             if(fullscreen!=app.paused)
             {
                 app.paused=fullscreen;

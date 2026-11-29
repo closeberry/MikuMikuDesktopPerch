@@ -198,7 +198,7 @@ Turn it on with "Ride on the active window" in the right-click menu (setting `Wi
 - When the window it is on moves, it moves along. If the window is minimized or closed, it falls
 - When sitting, if the cursor comes near the legs overlapping the window (from 下半身 to the feet, including the skirt's width), it walks a little to the side (about 30% of its height) and sits again there. It does not go back. It does not dodge above the top edge or away from the sides of the legs, so you can grab or right-click it there (while hanging, the body is behind the window, so it does not dodge)
 - When grabbed and let go, it lands on the top edge of the foreground window if one is right below
-- While a full-screen app (a game or presentation) runs, it hides automatically and stops drawing
+- While a full-screen app (a game or presentation) runs, it hides automatically and stops drawing. If you do not want that (for example if it hides with no full-screen app), turn on "Do not hide for full-screen apps" under Motion and display in the settings
 
 ## Control from other apps (HTTP API)
 

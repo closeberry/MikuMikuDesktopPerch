@@ -31,7 +31,7 @@ namespace MikuMikuDesktopPerch
 
         enum ControlId:int
         {
-            IdAuto=1001,IdWindowMode,IdPhysics,IdBlink,IdBreath,IdLookAt,IdNoDoze,
+            IdAuto=1001,IdWindowMode,IdPhysics,IdBlink,IdBreath,IdLookAt,IdNoDoze,IdStayInFullScreen,
             IdScale,IdEdge,IdTopmost,IdStartup,
             IdFps,IdMotionBlur,IdMsaa,IdTexture,IdPhysicsFps,IdPhysicsIterations,IdPhysicsFilter,IdToonDir,IdToonBrowse,IdGpu,
             IdChatEndpoint,IdChatModel,IdChatList,IdPersona,IdPersonaName,IdUserName,
@@ -240,7 +240,7 @@ namespace MikuMikuDesktopPerch
             CheckBox(IdLookAt,T(L"マウスの方を見る",L"Look at the mouse"),284,y+94,150,s.lookAtMouse);
             CheckBox(IdNoDoze,T(L"寝ないモード（席を外しても居眠りしない）",L"Never doze off (even when you are away)"),28,y+118,400,s.noDoze);
             y+=162;
-            Group(T(L"表示",L"Display"),y,156);
+            Group(T(L"表示",L"Display"),y,180);
             Label(T(L"大きさ",L"Size"),28,y+22,130);
             Combo(IdScale,170,y+22,120);
             Label(T(L"言語",L"Language"),300,y+22,56);
@@ -249,12 +249,13 @@ namespace MikuMikuDesktopPerch
             Combo(IdEdge,170,y+50,120);
             CheckBox(IdTopmost,T(L"最前面に表示",L"Always on top"),28,y+78,200,s.topmost);
             CheckBox(IdSelfShadow,T(L"セルフシャドウ（体に落ちる影）",L"Self-shadow"),250,y+78,190,s.selfShadow);
-            CheckBox(IdStartup,T(L"Windowsの起動時に起動",L"Start with Windows"),28,y+100,200,state.choice.startWithWindows);
-            CheckBox(IdUpdateCheck,T(L"更新を自動で確認",L"Check for updates"),250,y+100,112,s.updateCheck);
-            Add(L"BUTTON",T(L"今すぐ確認",L"Check now"),BS_PUSHBUTTON|WS_TABSTOP,366,y+97,70,24,IdUpdateNow);
-            Label(T(L"太陽の位置（左右・高さ）",L"Sun (side, height)"),28,y+128,140);
-            Slider(IdSunAzimuth,170,y+126,130,-180,180,s.lightAzimuth);
-            Slider(IdSunElevation,306,y+126,130,5,90,s.lightElevation);
+            CheckBox(IdStayInFullScreen,T(L"全画面のアプリでも隠れない",L"Do not hide for full-screen apps"),28,y+100,400,s.stayInFullScreen);
+            CheckBox(IdStartup,T(L"Windowsの起動時に起動",L"Start with Windows"),28,y+124,200,state.choice.startWithWindows);
+            CheckBox(IdUpdateCheck,T(L"更新を自動で確認",L"Check for updates"),250,y+124,112,s.updateCheck);
+            Add(L"BUTTON",T(L"今すぐ確認",L"Check now"),BS_PUSHBUTTON|WS_TABSTOP,366,y+121,70,24,IdUpdateNow);
+            Label(T(L"太陽の位置（左右・高さ）",L"Sun (side, height)"),28,y+152,140);
+            Slider(IdSunAzimuth,170,y+150,130,-180,180,s.lightAzimuth);
+            Slider(IdSunElevation,306,y+150,130,5,90,s.lightElevation);
             y=top;
             Page(T(L"会話と声",L"Talking and voice"));
             Group(T(L"会話（このコンピューターのLLM：Ollama、LM Studio など）",L"Talking (an LLM on this computer: Ollama, LM Studio, ...)"),y,280);
@@ -1246,6 +1247,7 @@ namespace MikuMikuDesktopPerch
             s.breath=Checked(IdBreath);
             s.lookAtMouse=Checked(IdLookAt);
             s.noDoze=Checked(IdNoDoze);
+            s.stayInFullScreen=Checked(IdStayInFullScreen);
             s.scale=ComboValue(IdScale,s.scale);
             s.edgeScale=ComboValue(IdEdge,static_cast<int>(std::lround(s.edgeScale*100)))/100.0f;
             s.topmost=Checked(IdTopmost);
