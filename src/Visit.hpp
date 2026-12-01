@@ -63,7 +63,19 @@ namespace MikuMikuDesktopPerch::Visit
         bool TakePicture(Picture& picture);           // the newest received since last asked
         std::vector<std::wstring> TakeChats();        // lines said since last asked
 
-        struct Counts {std::uint64_t sentBytes=0,receivedBytes=0;std::uint32_t sentPictures=0,receivedPictures=0,droppedPictures=0;};
+        // H.264 (VisitVideo.hpp), used when both sides can: said in the greeting. Coded frames
+        // depend on the ones before, so all go, in order (VideoBacklog: bytes still waiting,
+        // so the sender codes fewer instead). marks: the picture's marks, without its pixels.
+        void SetVideo(bool canDecode){ownVideo=canDecode;}
+        bool PeerVideo() const {return peerVideo;}
+        void SendVideo(const Picture& marks,const std::vector<std::uint8_t>& coded);
+        struct Coded {Picture marks;std::vector<std::uint8_t> bytes;};
+        std::vector<Coded> TakeVideo();
+        size_t VideoBacklog() const;
+        void AskForKey();                             // the stream could not be read: start a new run
+        bool TakeKeyRequest(){return keyAsked.exchange(false);}
+
+        struct Counts {std::uint64_t sentBytes=0,receivedBytes=0,videoBytes=0;std::uint32_t sentPictures=0,receivedPictures=0,droppedPictures=0,sentVideo=0,receivedVideo=0,keysAsked=0;};
         Counts Totals() const;
 
         static constexpr unsigned short DefaultPort=50505;
@@ -82,6 +94,10 @@ namespace MikuMikuDesktopPerch::Visit
         std::wstring problem,peerName,ownName,where;
         std::vector<std::uint8_t> pendingPicture;          // packed, not yet started
         std::deque<std::vector<std::uint8_t>> pendingOther;   // chats and the like, in order
+        std::deque<std::vector<std::uint8_t>> pendingVideo;   // coded frames, in order
+        size_t pendingVideoBytes=0;
+        std::vector<Coded> receivedVideo;
+        std::atomic<bool> ownVideo{false},peerVideo{false},keyAsked{false};
         std::optional<Picture> received;
         std::vector<std::wstring> chats;
         Counts counts;

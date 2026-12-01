@@ -1,6 +1,7 @@
 #define NOMINMAX
 #include "ApiServer.hpp"
 #include "Visit.hpp"
+#include "VisitVideo.hpp"
 #include "AudioDecode.hpp"
 #include "ChatWindows.hpp"
 #include "HttpJson.hpp"
@@ -450,6 +451,21 @@ namespace
         int bodyBack=0;
         std::vector<double> bodySteps,gaps;
         double shownAt=-1;
+        // H.264 (VisitVideo.hpp) when both sides can, else pictures as they are.
+        Visit::VideoEncoder encoder;
+        Visit::VideoDecoder decoder;
+        bool video=false;                      // ours goes as H.264 on this connection
+        bool keyNext=true;                     // the next coded frame starts a new run
+        std::deque<Visit::Picture> codingMarks,decodingMarks;   // marks of frames inside the coders, in order
+        // Hers decoded, waiting to be shown one at a time at about the rate they were sent
+        // (they can come two at once), catching up when more than a few wait.
+        std::deque<Visit::Picture> ready;
+        double readyShownAt=-1;
+        int encoded=0,decoded=0,skipped=0,decodeErrors=0;
+        double encodeSeconds=0,decodeSeconds=0;
+        std::uint64_t codedBytes=0;
+        static constexpr int VideoBitsPerSecond=1'200'000;
+        static constexpr size_t VideoBacklogLimit=192*1024;   // bytes still to go before frames are left out
         static constexpr int MaxHeight=480;    // pictures are sent at most this high
         static constexpr double SendRate=20;   // pictures a second
     } visit;
@@ -5969,6 +5985,7 @@ namespace
         if(app.mascots.empty())return;
         Mascot& me=*app.mascots.front();
         if(!visit.link)visit.link=std::make_unique<Visit::Link>();
+        visit.link->SetVideo(Visit::VideoAvailable());
         std::wstring error;
         const std::wstring name=me.character.name.empty()?me.model.ModelName():me.character.name;
         const bool ok=listen?visit.link->Listen(address,name,error):visit.link->Join(address,name,error);
@@ -5992,6 +6009,40 @@ namespace
         for(const auto& m:app.mascots)m->renderer.SetCapture(false);
     }
 
+    // A picture into a video frame: the drawn part cut out, scaled down if it would not fit,
+    // standing centred on the frame's bottom. marks: its marks moved with it.
+    bool VisitFrame(const Visit::Picture& p,Visit::VideoFrame& frame,Visit::Picture& marks)
+    {
+        constexpr int W=Visit::VideoFrame::Width,H=Visit::VideoFrame::Height,Margin=2;
+        int x0=p.width,y0=p.height,x1=-1,y1=-1;
+        for(int y=0;y<p.height;++y)
+        {
+            const std::uint8_t* row=p.pixels.data()+static_cast<size_t>(y)*p.width*4;
+            for(int x=0;x<p.width;++x)
+                if(row[x*4+3]){x0=std::min(x0,x);x1=std::max(x1,x);y0=std::min(y0,y);y1=std::max(y1,y);}
+        }
+        if(x1<0)return false;   // nothing drawn
+        x0=std::max(0,x0-Margin);y0=std::max(0,y0-Margin);x1=std::min(p.width-1,x1+Margin);y1=std::min(p.height-1,y1+Margin);
+        Visit::Picture cut;
+        cut.width=x1-x0+1;cut.height=y1-y0+1;
+        cut.pixels.resize(static_cast<size_t>(cut.width)*cut.height*4);
+        for(int y=0;y<cut.height;++y)
+            std::memcpy(cut.pixels.data()+static_cast<size_t>(y)*cut.width*4,p.pixels.data()+(static_cast<size_t>(y0+y)*p.width+x0)*4,static_cast<size_t>(cut.width)*4);
+        cut.feetX=p.feetX-x0;cut.feetY=p.feetY-y0;cut.headX=p.headX-x0;cut.headY=p.headY-y0;
+        cut.pixelsPerMetre=p.pixelsPerMetre;cut.x=p.x;cut.floorHalf=p.floorHalf;cut.number=p.number;
+        const double fit=std::min({1.0,static_cast<double>(W-2*Margin)/cut.width,static_cast<double>(H-2*Margin)/cut.height});
+        if(fit<1)Visit::Shrink(cut,std::max(1,static_cast<int>(cut.height*fit)));
+        const int ox=(W-cut.width)/2,oy=H-Margin-cut.height;
+        frame.pixels.assign(static_cast<size_t>(W)*H*4,0);
+        for(int y=0;y<cut.height;++y)
+            std::memcpy(frame.pixels.data()+(static_cast<size_t>(oy+y)*W+ox)*4,cut.pixels.data()+static_cast<size_t>(y)*cut.width*4,static_cast<size_t>(std::min(cut.width,W))*4);
+        marks=cut;
+        marks.pixels.clear();
+        marks.width=W;marks.height=H;
+        marks.feetX+=ox;marks.feetY+=oy;marks.headX+=ox;marks.headY+=oy;
+        return true;
+    }
+
     // Each frame: our picture out (at SendRate), hers in and shown on our floor line, her
     // lines in her bubble, ours turned toward her when she is near or after a line.
     void UpdateVisit(double dt)
@@ -6004,7 +6055,24 @@ namespace
         {
             visit.told=status;
             const std::wstring peer=link.PeerName().empty()?T(L"相手",L"The other side"):link.PeerName();
-            if(status==Visit::Status::Connected)Trace(L"%.1f visit: connected to %s",app.clock,link.Where().c_str());
+            if(status==Visit::Status::Connected)
+            {
+                Trace(L"%.1f visit: connected to %s",app.clock,link.Where().c_str());
+                // A new run each connection: the coders start over, ours with a key frame.
+                visit.video=false;
+                std::wstring error;
+                if(link.PeerVideo()&&Visit::VideoAvailable())
+                {
+                    visit.video=visit.encoder.Start(static_cast<int>(visit.SendRate),visit.VideoBitsPerSecond,error);
+                    if(!visit.video)Trace(L"%.1f visit: no H.264 encoder (%s), pictures as they are",app.clock,error.c_str());
+                }
+                visit.keyNext=true;
+                visit.codingMarks.clear();
+                visit.decodingMarks.clear();
+                visit.ready.clear();
+                if(Visit::VideoAvailable()&&!visit.decoder.Start(error))Trace(L"%.1f visit: no H.264 decoder (%s)",app.clock,error.c_str());
+                Trace(L"%.1f visit: ours goes %s",app.clock,visit.video?L"as H.264":L"as pictures");
+            }
             if(status==Visit::Status::Closed)
             {
                 const std::wstring problem=link.Problem();
@@ -6060,13 +6128,91 @@ namespace
                     p.pixelsPerMetre=k->pixelsPerMetre;p.x=k->x;p.floorHalf=k->floorHalf;
                     p.number=++visit.number;
                     Visit::Shrink(p,visit.MaxHeight);
-                    link.SendPicture(p);
+                    Visit::Picture marks;
+                    Visit::VideoFrame frame;
+                    if(!visit.video)link.SendPicture(p);
+                    else if(link.VideoBacklog()>visit.VideoBacklogLimit)++visit.skipped;   // the line is behind: this one is left out
+                    else if(VisitFrame(p,frame,marks))
+                    {
+                        if(link.TakeKeyRequest())visit.keyNext=true;
+                        std::vector<std::vector<std::uint8_t>> coded;
+                        LARGE_INTEGER t0{},t1{},hz{};
+                        QueryPerformanceCounter(&t0);
+                        visit.codingMarks.push_back(marks);
+                        const bool ok=visit.encoder.Encode(frame,visit.keyNext,coded);
+                        QueryPerformanceCounter(&t1);QueryPerformanceFrequency(&hz);
+                        visit.encodeSeconds+=static_cast<double>(t1.QuadPart-t0.QuadPart)/hz.QuadPart;
+                        if(!ok)
+                        {
+                            // The coder gave up: pictures as they are from now on.
+                            Trace(L"%.1f visit: H.264 encoding failed, pictures as they are",app.clock);
+                            visit.video=false;
+                            link.SendPicture(p);
+                        }
+                        else
+                        {
+                            visit.keyNext=false;
+                            for(auto& bytes:coded)
+                            {
+                                if(visit.codingMarks.empty())break;
+                                link.SendVideo(visit.codingMarks.front(),bytes);
+                                visit.codingMarks.pop_front();
+                                visit.codedBytes+=bytes.size();
+                                ++visit.encoded;
+                            }
+                            while(visit.codingMarks.size()>8)visit.codingMarks.pop_front();
+                        }
+                    }
                 }
             }
         }
 
-        // Hers, in.
+        // Hers, in: a picture as it is, or coded frames.
         if(Visit::Picture p;link.TakePicture(p)){visit.last=std::move(p);visit.lastAt=app.clock;visit.fresh=true;}
+        for(auto& c:link.TakeVideo())
+        {
+            if(!visit.decoder.Started())
+            {
+                if(std::wstring error;!visit.decoder.Start(error))break;
+            }
+            std::vector<Visit::VideoFrame> frames;
+            LARGE_INTEGER t0{},t1{},hz{};
+            QueryPerformanceCounter(&t0);
+            visit.decodingMarks.push_back(std::move(c.marks));
+            const bool ok=visit.decoder.Decode(c.bytes.data(),c.bytes.size(),frames);
+            QueryPerformanceCounter(&t1);QueryPerformanceFrequency(&hz);
+            visit.decodeSeconds+=static_cast<double>(t1.QuadPart-t0.QuadPart)/hz.QuadPart;
+            if(!ok||visit.decodingMarks.size()>16)
+            {
+                // Unreadable (or running away): start over from the other side's next key frame.
+                ++visit.decodeErrors;
+                Trace(L"%.1f visit: H.264 decoding failed, asking for a key frame",app.clock);
+                std::wstring error;
+                visit.decoder.Start(error);
+                visit.decodingMarks.clear();
+                link.AskForKey();
+                break;
+            }
+            for(auto& f:frames)
+            {
+                if(visit.decodingMarks.empty())break;
+                Visit::Picture shown=std::move(visit.decodingMarks.front());
+                visit.decodingMarks.pop_front();
+                shown.pixels=std::move(f.pixels);
+                shown.width=Visit::VideoFrame::Width;shown.height=Visit::VideoFrame::Height;
+                visit.ready.push_back(std::move(shown));
+                ++visit.decoded;
+            }
+        }
+        if(!visit.ready.empty()&&(app.clock-visit.readyShownAt>=0.9/visit.SendRate||visit.ready.size()>2))
+        {
+            while(visit.ready.size()>3)visit.ready.pop_front();
+            visit.last=std::move(visit.ready.front());
+            visit.ready.pop_front();
+            visit.lastAt=app.clock;
+            visit.readyShownAt=app.clock;
+            visit.fresh=true;
+        }
         const float mine=me.pixelsPerUnit/0.08f;
         const RECT work=WorkAreaOfWindow(me);
         const double middle=(work.left+work.right)*0.5;
@@ -9201,6 +9347,11 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
                              ((m.windowX+m.renderer.Project(GroundAnchor(m)).x-(WorkAreaOfWindow(m).left+WorkAreaOfWindow(m).right)*0.5)/(m.pixelsPerUnit/0.08)),m.pixelsPerUnit/0.08,
                              visit.last.x,visit.last.pixelsPerMetre,visit.last.width,visit.last.height,visit.shown.Visible()?1:0,r.left,r.top,r.right,r.bottom,
                              visit.turn,visit.linesSent,visit.linesHeard);
+                    fwprintf(info,L"visit video: ours %s, %d frames coded (%.1f KB a frame, %.2f ms each), %d left out; theirs %d decoded (%.2f ms each), %d errors, %u video messages in (%.1f KB a frame), %u key frames asked\n",
+                             visit.video?L"H.264":L"pictures",visit.encoded,visit.encoded?visit.codedBytes/1024.0/visit.encoded:0.0,visit.encoded?visit.encodeSeconds*1000/visit.encoded:0.0,
+                             visit.skipped,visit.decoded,visit.decoded?visit.decodeSeconds*1000/visit.decoded:0.0,visit.decodeErrors,c.receivedVideo,
+                             c.receivedVideo?c.videoBytes/1024.0/c.receivedVideo:0.0,c.keysAsked);
+                    fwprintf(info,L"visit decoder: %s\n",visit.decoder.Describe().c_str());
                     fwprintf(info,L"visit floor: ours half %.2f m, theirs half %.2f m, shared half %.2f m; walked back %d times\n",
                              (WorkAreaOfWindow(m).right-WorkAreaOfWindow(m).left)*0.5/(m.pixelsPerUnit/0.08),visit.last.floorHalf,visit.floorHalf,visit.walkedBack);
                     fwprintf(info,L"visit theirs here: %d steps, largest %.0f px, %d turned back; ours: %d pictures without their marks\n",

@@ -17,8 +17,8 @@ namespace MikuMikuDesktopPerch::Visit
     namespace
     {
         // Each message: its length (u32, what follows), its kind (u8), then its contents.
-        enum Kind:std::uint8_t {Hello=1,PictureKind=2,Chat=3};
-        constexpr char Magic[6]={'M','M','D','P','V','2'};   // "V" and the protocol's version
+        enum Kind:std::uint8_t {Hello=1,PictureKind=2,Chat=3,Video=4,KeyPlease=5};
+        constexpr char Magic[6]={'M','M','D','P','V','3'};   // "V" and the protocol's version
         constexpr size_t Largest=32u<<20;   // a message longer than this ends the visit
 
         void Put(std::vector<std::uint8_t>& out,const void* data,size_t size)
@@ -53,14 +53,32 @@ namespace MikuMikuDesktopPerch::Visit
 
         // The picture: its marks, then each row as runs: transparent pixels skipped (u16), then
         // drawn ones (u16 count, BGRA each). Most of a character's frame is transparent.
-        std::vector<std::uint8_t> PackPicture(const Picture& p)
+        void PutMarks(std::vector<std::uint8_t>& body,const Picture& p)
         {
-            std::vector<std::uint8_t> body;
-            body.reserve(64+p.pixels.size()/2);
             PutValue(body,p.number);
             for(const float f:{p.x,p.floorHalf,p.pixelsPerMetre,p.feetX,p.feetY,p.headX,p.headY})PutValue(body,f);
             PutValue(body,static_cast<std::uint16_t>(p.width));
             PutValue(body,static_cast<std::uint16_t>(p.height));
+        }
+        constexpr size_t MarksSize=4+7*4+2+2;
+
+        bool TakeMarks(const std::uint8_t*& data,const std::uint8_t* end,Picture& p)
+        {
+            if(static_cast<size_t>(end-data)<MarksSize)return false;
+            std::memcpy(&p.number,data,4);data+=4;
+            for(float* f:{&p.x,&p.floorHalf,&p.pixelsPerMetre,&p.feetX,&p.feetY,&p.headX,&p.headY}){std::memcpy(f,data,4);data+=4;}
+            std::uint16_t w=0,h=0;
+            std::memcpy(&w,data,2);data+=2;
+            std::memcpy(&h,data,2);data+=2;
+            p.width=w;p.height=h;
+            return w>0&&h>0&&std::isfinite(p.pixelsPerMetre)&&p.pixelsPerMetre>0&&std::isfinite(p.x)&&std::isfinite(p.floorHalf);
+        }
+
+        std::vector<std::uint8_t> PackPicture(const Picture& p)
+        {
+            std::vector<std::uint8_t> body;
+            body.reserve(64+p.pixels.size()/2);
+            PutMarks(body,p);
             for(int y=0;y<p.height;++y)
             {
                 const std::uint8_t* row=p.pixels.data()+static_cast<size_t>(y)*p.width*4;
@@ -84,11 +102,8 @@ namespace MikuMikuDesktopPerch::Visit
         {
             const std::uint8_t* end=data+size;
             auto take=[&](void* to,size_t n){if(static_cast<size_t>(end-data)<n)return false;std::memcpy(to,data,n);data+=n;return true;};
-            std::uint16_t w=0,h=0;
-            if(!take(&p.number,4))return false;
-            for(float* f:{&p.x,&p.floorHalf,&p.pixelsPerMetre,&p.feetX,&p.feetY,&p.headX,&p.headY})if(!take(f,4))return false;
-            if(!take(&w,2)||!take(&h,2)||w==0||h==0)return false;
-            p.width=w;p.height=h;
+            if(!TakeMarks(data,end,p))return false;
+            const int w=p.width,h=p.height;
             p.pixels.assign(static_cast<size_t>(w)*h*4,0);
             for(int y=0;y<h;++y)
             {
@@ -104,7 +119,7 @@ namespace MikuMikuDesktopPerch::Visit
                     x+=count;
                 }
             }
-            return std::isfinite(p.pixelsPerMetre)&&p.pixelsPerMetre>0&&std::isfinite(p.x)&&std::isfinite(p.floorHalf);
+            return true;
         }
 
         bool StartNetworking(std::wstring& error)
@@ -278,6 +293,11 @@ namespace MikuMikuDesktopPerch::Visit
         std::lock_guard guard(lock);
         pendingPicture.clear();
         pendingOther.clear();
+        pendingVideo.clear();
+        pendingVideoBytes=0;
+        receivedVideo.clear();
+        peerVideo=false;
+        keyAsked=false;
         received.reset();
         chats.clear();
     }
@@ -313,6 +333,37 @@ namespace MikuMikuDesktopPerch::Visit
         pendingOther.push_back(Message(Chat,TextBody(text.substr(0,500))));
     }
 
+    void Link::SendVideo(const Picture& marks,const std::vector<std::uint8_t>& coded)
+    {
+        if(status!=Status::Connected||coded.empty())return;
+        std::vector<std::uint8_t> body;
+        body.reserve(MarksSize+coded.size());
+        PutMarks(body,marks);
+        body.insert(body.end(),coded.begin(),coded.end());
+        auto message=Message(Video,body);
+        std::lock_guard guard(lock);
+        pendingVideoBytes+=message.size();
+        pendingVideo.push_back(std::move(message));
+    }
+
+    size_t Link::VideoBacklog() const {std::lock_guard guard(lock);return pendingVideoBytes;}
+
+    std::vector<Link::Coded> Link::TakeVideo()
+    {
+        std::lock_guard guard(lock);
+        std::vector<Coded> out;
+        out.swap(receivedVideo);
+        return out;
+    }
+
+    void Link::AskForKey()
+    {
+        if(status!=Status::Connected)return;
+        std::lock_guard guard(lock);
+        ++counts.keysAsked;
+        pendingOther.push_back(Message(KeyPlease,{}));
+    }
+
     bool Link::TakePicture(Picture& picture)
     {
         std::lock_guard guard(lock);
@@ -346,12 +397,18 @@ namespace MikuMikuDesktopPerch::Visit
                 problem=T(L"相手の MikuMikuDesktopPerch の版が違います。同じ版どうしでつないでください。",L"The other side runs another version of MikuMikuDesktopPerch. Both need the same one.");
                 return false;
             }
-            const std::wstring name=BodyText(data+sizeof(Magic),size-sizeof(Magic)).substr(0,40);
+            if(size<sizeof(Magic)+1)
+            {
+                problem=T(L"相手の挨拶が読めませんでした。",L"The other side's greeting could not be read.");
+                return false;
+            }
+            peerVideo=(data[sizeof(Magic)]&1)!=0;
+            const std::wstring name=BodyText(data+sizeof(Magic)+1,size-sizeof(Magic)-1).substr(0,40);
             std::lock_guard guard(lock);
             peerName=name;
             greeted=true;
             status=Status::Connected;
-            Log(L"visit: %s is here (%s)",name.c_str(),where.c_str());
+            Log(L"visit: %s is here (%s), H.264 there %s, here %s",name.c_str(),where.c_str(),peerVideo?L"yes":L"no",ownVideo?L"yes":L"no");
             return true;
         }
         case PictureKind:
@@ -367,6 +424,25 @@ namespace MikuMikuDesktopPerch::Visit
             ++counts.receivedPictures;
             return true;
         }
+        case Video:
+        {
+            Coded c;
+            const std::uint8_t* at=data;
+            if(!TakeMarks(at,data+size,c.marks)||at==data+size)
+            {
+                problem=T(L"相手から届いた映像が読めませんでした。",L"Video from the other side could not be read.");
+                return false;
+            }
+            c.bytes.assign(at,data+size);
+            std::lock_guard guard(lock);
+            ++counts.receivedVideo;
+            counts.videoBytes+=size;
+            receivedVideo.push_back(std::move(c));
+            return true;
+        }
+        case KeyPlease:
+            keyAsked=true;
+            return true;
         case Chat:
         {
             std::lock_guard guard(lock);
@@ -423,11 +499,14 @@ namespace MikuMikuDesktopPerch::Visit
         greeted=false;
         {
             std::vector<std::uint8_t> hello(Magic,Magic+sizeof(Magic));
+            hello.push_back(ownVideo?1:0);   // what this side can take: 1 H.264
             std::lock_guard guard(lock);
             const auto name=TextBody(ownName);
             hello.insert(hello.end(),name.begin(),name.end());
             pendingOther.clear();
             pendingPicture.clear();
+            pendingVideo.clear();
+            pendingVideoBytes=0;
             pendingOther.push_back(Message(Hello,hello));
         }
         Log(L"visit: connection open (%s), greeting",Where().c_str());
@@ -446,6 +525,13 @@ namespace MikuMikuDesktopPerch::Visit
                 out.clear();outAt=0;outPicture=false;
                 std::lock_guard guard(lock);
                 if(!pendingOther.empty()){out.swap(pendingOther.front());pendingOther.pop_front();}
+                else if(!pendingVideo.empty())
+                {
+                    out.swap(pendingVideo.front());
+                    pendingVideo.pop_front();
+                    pendingVideoBytes-=std::min(pendingVideoBytes,out.size());
+                    ++counts.sentVideo;
+                }
                 else if(!pendingPicture.empty()){out.swap(pendingPicture);pendingPicture.clear();outPicture=true;}
             }
             fd_set r,w;
