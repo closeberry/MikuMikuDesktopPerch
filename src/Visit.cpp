@@ -4,6 +4,8 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include "Visit.hpp"
+#include "VisitCrypto.hpp"
+#include "VisitVideo.hpp"
 #include "Log.hpp"
 #include "Text.hpp"
 #include <algorithm>
@@ -18,8 +20,62 @@ namespace MikuMikuDesktopPerch::Visit
     {
         // Each message: its length (u32, what follows), its kind (u8), then its contents.
         enum Kind:std::uint8_t {Hello=1,PictureKind=2,Chat=3,Video=4,KeyPlease=5,Game=6};
-        constexpr char Magic[6]={'M','M','D','P','V','5'};   // "V" and the protocol's version
-        constexpr size_t Largest=32u<<20;   // a message longer than this ends the visit
+        constexpr char Magic[6]={'M','M','D','P','V','6'};   // "V" and the protocol's version
+        constexpr size_t NameMost=24,ChatMost=200;   // characters
+        constexpr int PictureMost=2048;              // a picture's side, pixels
+        // The most a message of each kind may carry; more ends the visit.
+        size_t MostFor(std::uint8_t kind)
+        {
+            switch(kind)
+            {
+            case Hello:return 1+NameMost*4*sizeof(wchar_t);
+            case PictureKind:return 8u<<20;
+            case Chat:return ChatMost*4*sizeof(wchar_t);
+            case Video:return 512u<<10;
+            case KeyPlease:return 0;
+            case Game:return 16;
+            default:return 0;
+            }
+        }
+        constexpr size_t Largest=(8u<<20)+64;   // a sealed message longer than this ends the visit
+        constexpr std::chrono::seconds HandshakeTime{10};
+
+        // Text from the other side: no control characters, nothing that turns text round or
+        // hides in it (bidi overrides, zero-width marks), no broken pairs; cut to most.
+        std::wstring Clean(const std::wstring& text,size_t most)
+        {
+            std::wstring out;
+            for(size_t i=0;i<text.size()&&out.size()<most;++i)
+            {
+                const wchar_t c=text[i];
+                if(c<0x20||(c>=0x7F&&c<=0x9F)||(c>=0x200B&&c<=0x200F)||(c>=0x202A&&c<=0x202E)||(c>=0x2060&&c<=0x206F)||c==0xFEFF||(c>=0xFFF9&&c<=0xFFFB))
+                {
+                    if(c==L'\n'||c==L'\t')out+=L' ';
+                    continue;
+                }
+                if(c>=0xD800&&c<=0xDBFF)
+                {
+                    if(i+1<text.size()&&text[i+1]>=0xDC00&&text[i+1]<=0xDFFF&&out.size()+2<=most){out+=c;out+=text[++i];}
+                    continue;
+                }
+                if(c>=0xDC00&&c<=0xDFFF)continue;
+                out+=c;
+            }
+            while(!out.empty()&&out.back()==L' ')out.pop_back();
+            return out;
+        }
+
+        // A picture's numbers as they must be: finite, the scale a sane one, the marks inside
+        // or near the picture, where she stands within the floor.
+        bool Sensible(const Picture& p)
+        {
+            for(const float f:{p.x,p.floorHalf,p.pixelsPerMetre,p.feetX,p.feetY,p.headX,p.headY})if(!std::isfinite(f))return false;
+            if(p.width<=0||p.height<=0||p.width>PictureMost||p.height>PictureMost)return false;
+            if(p.pixelsPerMetre<20||p.pixelsPerMetre>4000)return false;
+            if(p.floorHalf<=0||p.floorHalf>100||std::abs(p.x)>100)return false;
+            const float w=static_cast<float>(p.width),h=static_cast<float>(p.height);
+            return p.feetX>-w&&p.feetX<2*w&&p.feetY>-h&&p.feetY<2*h&&p.headX>-w&&p.headX<2*w&&p.headY>-h&&p.headY<2*h;
+        }
 
         void Put(std::vector<std::uint8_t>& out,const void* data,size_t size)
         {
@@ -102,7 +158,7 @@ namespace MikuMikuDesktopPerch::Visit
         {
             const std::uint8_t* end=data+size;
             auto take=[&](void* to,size_t n){if(static_cast<size_t>(end-data)<n)return false;std::memcpy(to,data,n);data+=n;return true;};
-            if(!TakeMarks(data,end,p))return false;
+            if(!TakeMarks(data,end,p)||!Sensible(p))return false;
             const int w=p.width,h=p.height;
             p.pixels.assign(static_cast<size_t>(w)*h*4,0);
             for(int y=0;y<h;++y)
@@ -258,9 +314,41 @@ namespace MikuMikuDesktopPerch::Visit
 
     Link::~Link(){Close();}
 
-    bool Link::Listen(const std::wstring& spec,const std::wstring& name,std::wstring& error)
+    std::wstring Link::NormalCode(const std::wstring& typed)
+    {
+        std::wstring out;
+        for(wchar_t c:typed)
+        {
+            if(c>=L'a'&&c<=L'z')c=static_cast<wchar_t>(c-L'a'+L'A');
+            if(c>=0xFF10&&c<=0xFF19)c=static_cast<wchar_t>(c-0xFF10+L'0');            // full-width digits
+            if(c>=0xFF21&&c<=0xFF3A)c=static_cast<wchar_t>(c-0xFF21+L'A');            // and letters
+            if(c>=0xFF41&&c<=0xFF5A)c=static_cast<wchar_t>(c-0xFF41+L'A');
+            if((c>=L'A'&&c<=L'Z')||(c>=L'0'&&c<=L'9'))out+=c;
+        }
+        return out.size()>=6&&out.size()<=16?out:std::wstring();
+    }
+
+    std::wstring Link::Code() const
+    {
+        std::lock_guard guard(lock);
+        std::wstring shown(code.begin(),code.end());
+        if(shown.size()==8)shown.insert(4,L"-");
+        return shown;
+    }
+
+    bool Link::Listen(const std::wstring& spec,const std::wstring& given,const std::wstring& name,std::wstring& error)
     {
         Close();
+        // The pairing code: given (tests), or eight of 32 letters and digits (40 bits; no O/0,
+        // I/1 to mistake). Guessing it takes a connection a try, and five wrong ones end the wait.
+        std::wstring chosen=NormalCode(given);
+        if(chosen.empty())
+        {
+            constexpr char Letters[]="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+            std::uint8_t random[8]{};
+            if(!Crypto::Random(random,sizeof(random))){error=T(L"合言葉を作れませんでした。",L"Could not make a pairing code.");return false;}
+            for(std::uint8_t r:random)chosen+=static_cast<wchar_t>(Letters[r%32]);
+        }
         if(!StartNetworking(error))return false;
         std::wstring host,port;
         SplitAddress(spec,host,port);
@@ -286,6 +374,9 @@ namespace MikuMikuDesktopPerch::Visit
             ownName=name;
             where=(host.empty()?L"*":host)+L":"+std::to_wstring(ntohs(at.sin_port));
             problem.clear();peerName.clear();counts={};
+            code.clear();for(const wchar_t c:chosen)code+=static_cast<char>(c);   // (letters and digits only)
+            listening=true;
+            wrongTries=0;
         }
         stop=false;
         status=Status::Listening;
@@ -294,9 +385,11 @@ namespace MikuMikuDesktopPerch::Visit
         return true;
     }
 
-    bool Link::Join(const std::wstring& address,const std::wstring& name,std::wstring& error)
+    bool Link::Join(const std::wstring& address,const std::wstring& given,const std::wstring& name,std::wstring& error)
     {
         Close();
+        const std::wstring chosen=NormalCode(given);
+        if(chosen.empty()){error=T(L"相手の画面に出ている合言葉も入れてください（例: 192.168.1.10 ABCD-EFGH）。",L"Enter the pairing code the other side shows too (e.g. 192.168.1.10 ABCD-EFGH).");return false;}
         if(!StartNetworking(error))return false;
         std::wstring host,port;
         SplitAddress(address,host,port);
@@ -306,6 +399,9 @@ namespace MikuMikuDesktopPerch::Visit
             std::lock_guard guard(lock);
             ownName=name;
             where=host+L":"+port;
+            code.clear();for(const wchar_t c:chosen)code+=static_cast<char>(c);   // (letters and digits only)
+            listening=false;
+            wrongTries=0;
             problem.clear();peerName.clear();counts={};
         }
         stop=false;
@@ -468,44 +564,39 @@ namespace MikuMikuDesktopPerch::Visit
         return out;
     }
 
+    bool Link::Rate::Take()
+    {
+        const auto now=std::chrono::steady_clock::now();
+        if(tokens<0){tokens=burst;last=now;}
+        tokens=std::min(burst,tokens+std::chrono::duration<double>(now-last).count()*perSecond);
+        last=now;
+        if(tokens<1)return false;
+        tokens-=1;
+        return true;
+    }
+
+    // One message, already opened and its size checked for its kind.
     bool Link::Handle(std::uint8_t type,const std::uint8_t* data,size_t size,std::wstring& problem)
     {
+        const std::wstring unreadable=T(L"相手から正しくないデータが届いたので、切断しました。",L"Something that was not right came from the other side, so the line was closed.");
         switch(type)
         {
         case Hello:
         {
-            if(size<sizeof(Magic)||std::memcmp(data,Magic,4)!=0)
-            {
-                problem=T(L"相手が MikuMikuDesktopPerch の訪問ではありませんでした。",L"The other side is not a MikuMikuDesktopPerch visit.");
-                return false;
-            }
-            if(std::memcmp(data,Magic,sizeof(Magic))!=0)
-            {
-                problem=T(L"相手の MikuMikuDesktopPerch の版が違います。同じ版どうしでつないでください。",L"The other side runs another version of MikuMikuDesktopPerch. Both need the same one.");
-                return false;
-            }
-            if(size<sizeof(Magic)+1)
-            {
-                problem=T(L"相手の挨拶が読めませんでした。",L"The other side's greeting could not be read.");
-                return false;
-            }
-            peerVideo=(data[sizeof(Magic)]&1)!=0;
-            const std::wstring name=BodyText(data+sizeof(Magic)+1,size-sizeof(Magic)-1).substr(0,40);
+            if(greeted||size<1){problem=unreadable;return false;}
+            peerVideo=(data[0]&1)!=0;
+            const std::wstring name=Clean(BodyText(data+1,size-1),NameMost);
             std::lock_guard guard(lock);
-            peerName=name;
+            peerName=name.empty()?std::wstring(T(L"相手",L"The other")):name;
             greeted=true;
             status=Status::Connected;
-            Log(L"visit: %s is here (%s), H.264 there %s, here %s",name.c_str(),where.c_str(),peerVideo?L"yes":L"no",ownVideo?L"yes":L"no");
+            Log(L"visit: %s is here (%s), H.264 there %s, here %s",peerName.c_str(),where.c_str(),peerVideo?L"yes":L"no",ownVideo?L"yes":L"no");
             return true;
         }
         case PictureKind:
         {
             Picture p;
-            if(!UnpackPicture(data,size,p))
-            {
-                problem=T(L"相手から届いた絵が読めませんでした。",L"A picture from the other side could not be read.");
-                return false;
-            }
+            if(!UnpackPicture(data,size,p)){problem=unreadable;return false;}
             std::lock_guard guard(lock);
             received=std::move(p);
             ++counts.receivedPictures;
@@ -515,36 +606,44 @@ namespace MikuMikuDesktopPerch::Visit
         {
             Coded c;
             const std::uint8_t* at=data;
-            if(!TakeMarks(at,data+size,c.marks)||at==data+size)
-            {
-                problem=T(L"相手から届いた映像が読めませんでした。",L"Video from the other side could not be read.");
-                return false;
-            }
+            if(!TakeMarks(at,data+size,c.marks)||at==data+size||!Sensible(c.marks)||
+               c.marks.width!=VideoFrame::Width||c.marks.height!=VideoFrame::Height){problem=unreadable;return false;}
             c.bytes.assign(at,data+size);
             std::lock_guard guard(lock);
             ++counts.receivedVideo;
             counts.videoBytes+=size;
+            // Faster than any sender sends, or more waiting than are ever taken: let go of them
+            // all and start afresh from a key frame.
+            if(!videoRate.Take()||receivedVideo.size()>=120)
+            {
+                receivedVideo.clear();
+                videoGap=true;
+                return true;
+            }
             receivedVideo.push_back(std::move(c));
             return true;
         }
         case KeyPlease:
-            keyAsked=true;
+            if(keyRate.Take())keyAsked=true;
             return true;
         case Game:
         {
-            if(!size)return true;
             std::lock_guard guard(lock);
+            if(!gameRate.Take()||receivedGame.size()>=64){problem=unreadable;return false;}
             receivedGame.emplace_back(data,data+size);
             return true;
         }
         case Chat:
         {
+            const std::wstring line=Clean(BodyText(data,size),ChatMost);
             std::lock_guard guard(lock);
-            chats.push_back(BodyText(data,size).substr(0,500));
+            if(line.empty()||!chatRate.Take()||chats.size()>=20)return true;   // too many: not shown
+            chats.push_back(line);
             return true;
         }
         default:
-            return true;   // a newer side's message: passed over
+            problem=unreadable;   // the same version on both sides knows every kind
+            return false;
         }
     }
 
@@ -571,17 +670,76 @@ namespace MikuMikuDesktopPerch::Visit
             closesocket(s);
             s=INVALID_SOCKET;
             if(stop)break;
-            // Waiting, a connection that never greeted us (a port check, another program) is
-            // not the visitor: wait on.
+            // Waiting, a connection that never greeted us (a port check, another program, the
+            // wrong code) is not the visitor: wait on, but not for ever if the code is guessed at.
             if(listener!=INVALID_SOCKET&&!greeted)
             {
-                Log(L"visit: a connection without a greeting (%s); waiting on",why.c_str());
+                Log(L"visit: a connection turned away (%s); waiting on",why.c_str());
+                if(wrongTries>=5)
+                {
+                    Fail(T(L"合言葉の違う接続が続いたので、待つのをやめました。",L"Too many connections with the wrong pairing code: stopped waiting."));
+                    break;
+                }
                 continue;
             }
             Fail(why);
             break;
         }
         if(listener!=INVALID_SOCKET)closesocket(listener);
+    }
+
+    namespace
+    {
+        // Blocking sends and reads on the non-blocking socket, with a deadline.
+        using Clock=std::chrono::steady_clock;
+        bool SendAll(SOCKET s,const std::vector<std::uint8_t>& bytes,Clock::time_point deadline,const std::atomic<bool>& stop)
+        {
+            size_t at=0;
+            while(at<bytes.size()&&!stop&&Clock::now()<deadline)
+            {
+                fd_set w;
+                FD_ZERO(&w);FD_SET(s,&w);
+                timeval wait{0,20000};
+                if(select(0,nullptr,&w,nullptr,&wait)<0)return false;
+                if(!FD_ISSET(s,&w))continue;
+                const int put=send(s,reinterpret_cast<const char*>(bytes.data()+at),static_cast<int>(bytes.size()-at),0);
+                if(put<0&&WSAGetLastError()!=WSAEWOULDBLOCK)return false;
+                if(put>0)at+=static_cast<size_t>(put);
+            }
+            return at==bytes.size();
+        }
+        bool ReadExactly(SOCKET s,std::uint8_t* to,size_t size,Clock::time_point deadline,const std::atomic<bool>& stop)
+        {
+            size_t at=0;
+            while(at<size&&!stop&&Clock::now()<deadline)
+            {
+                fd_set r;
+                FD_ZERO(&r);FD_SET(s,&r);
+                timeval wait{0,20000};
+                if(select(0,&r,nullptr,nullptr,&wait)<0)return false;
+                if(!FD_ISSET(s,&r))continue;
+                const int got=recv(s,reinterpret_cast<char*>(to+at),static_cast<int>(size-at),0);
+                if(got==0)return false;
+                if(got<0&&WSAGetLastError()!=WSAEWOULDBLOCK)return false;
+                if(got>0)at+=static_cast<size_t>(got);
+            }
+            return at==size;
+        }
+        // A handshake message: its length (u32), then it.
+        std::vector<std::uint8_t> Framed(const std::vector<std::uint8_t>& body)
+        {
+            std::vector<std::uint8_t> out;
+            PutValue<std::uint32_t>(out,static_cast<std::uint32_t>(body.size()));
+            out.insert(out.end(),body.begin(),body.end());
+            return out;
+        }
+        bool ReadFramed(SOCKET s,std::vector<std::uint8_t>& body,size_t expected,Clock::time_point deadline,const std::atomic<bool>& stop)
+        {
+            std::uint32_t length=0;
+            if(!ReadExactly(s,reinterpret_cast<std::uint8_t*>(&length),4,deadline,stop)||length!=expected)return false;
+            body.resize(length);
+            return ReadExactly(s,body.data(),length,deadline,stop);
+        }
     }
 
     // One connection, until it ends: why it ended (empty when asked to stop).
@@ -591,68 +749,141 @@ namespace MikuMikuDesktopPerch::Visit
         BOOL noDelay=TRUE;
         setsockopt(s,IPPROTO_TCP,TCP_NODELAY,reinterpret_cast<const char*>(&noDelay),sizeof(noDelay));
         greeted=false;
+        const std::wstring notOurs=T(L"相手が MikuMikuDesktopPerch の訪問ではありませんでした。",L"The other side is not a MikuMikuDesktopPerch visit.");
+        const std::wstring lost=T(L"接続が切れました。",L"The connection was lost.");
+
+        // ---- Handshake: keys agreed, the code proved, in the clear (nothing secret in it) ----
+        // Each side: Magic, its ECDH public key, 16 random bytes. Then the joining side proves
+        // the code first; the waiting side answers only to a right proof, so someone without
+        // the code learns nothing to test guesses against at leisure.
+        const auto deadline=Clock::now()+HandshakeTime;
+        Crypto::KeyPair mine;
+        if(!mine.Make())return T(L"暗号の鍵を用意できませんでした。",L"Could not make the keys for the connection.");
+        std::vector<std::uint8_t> hello(Magic,Magic+sizeof(Magic));
+        hello.insert(hello.end(),mine.Public().begin(),mine.Public().end());
+        std::uint8_t nonce[16]{};
+        Crypto::Random(nonce,sizeof(nonce));
+        hello.insert(hello.end(),nonce,nonce+sizeof(nonce));
+        if(!SendAll(s,Framed(hello),deadline,stop))return lost;
+        std::vector<std::uint8_t> theirs;
+        if(!ReadFramed(s,theirs,hello.size(),deadline,stop))return stop?std::wstring():notOurs;
+        if(std::memcmp(theirs.data(),Magic,4)!=0)return notOurs;
+        if(std::memcmp(theirs.data(),Magic,sizeof(Magic))!=0)
+            return T(L"相手の MikuMikuDesktopPerch の版が違います。同じ版どうしでつないでください。",L"The other side runs another version of MikuMikuDesktopPerch. Both need the same one.");
+        Crypto::PublicKey theirKey{};
+        std::memcpy(theirKey.data(),theirs.data()+sizeof(Magic),theirKey.size());
+        Crypto::Bytes32 shared{};
+        if(!mine.Agree(theirKey,shared))return notOurs;
+        const std::vector<std::uint8_t>& first=listening?hello:theirs;   // the waiting side's
+        const std::vector<std::uint8_t>& second=listening?theirs:hello;  // the joining side's
+        std::string secret;
         {
-            std::vector<std::uint8_t> hello(Magic,Magic+sizeof(Magic));
-            hello.push_back(ownVideo?1:0);   // what this side can take: 1 H.264
             std::lock_guard guard(lock);
-            const auto name=TextBody(ownName);
-            hello.insert(hello.end(),name.begin(),name.end());
+            secret=code;
+        }
+        static const char Label[]="MikuMikuDesktopPerch visit keys v6";
+        const Crypto::Bytes32 master=Crypto::Hmac(shared,{{Label,sizeof(Label)-1},{secret.data(),secret.size()},{first.data(),first.size()},{second.data(),second.size()}});
+        const Crypto::Bytes32 joinerProof=Crypto::Hmac(master,{{"joiner proves the code",22}});
+        const Crypto::Bytes32 waiterProof=Crypto::Hmac(master,{{"waiter proves the code",22}});
+        const std::wstring wrongCode=T(L"合言葉が違うか、相手に断られました。",L"The pairing code is wrong, or the other side turned you away.");
+        if(listening)
+        {
+            std::vector<std::uint8_t> proof;
+            if(!ReadFramed(s,proof,32,deadline,stop))return stop?std::wstring():lost;
+            if(!Crypto::Same(proof.data(),joinerProof.data(),32))
+            {
+                ++wrongTries;
+                return T(L"合言葉の違う接続でした。",L"A connection with the wrong pairing code.");
+            }
+            if(!SendAll(s,Framed({waiterProof.begin(),waiterProof.end()}),deadline,stop))return lost;
+        }
+        else
+        {
+            if(!SendAll(s,Framed({joinerProof.begin(),joinerProof.end()}),deadline,stop))return lost;
+            std::vector<std::uint8_t> proof;
+            if(!ReadFramed(s,proof,32,deadline,stop))return stop?std::wstring():wrongCode;
+            if(!Crypto::Same(proof.data(),waiterProof.data(),32))return wrongCode;
+        }
+        Crypto::Cipher sealer,opener;
+        const Crypto::Bytes32 toJoiner=Crypto::Hmac(master,{{"waiter to joiner",16}}),toWaiter=Crypto::Hmac(master,{{"joiner to waiter",16}});
+        if(!sealer.Set(listening?toJoiner:toWaiter)||!opener.Set(listening?toWaiter:toJoiner))
+            return T(L"暗号の鍵を用意できませんでした。",L"Could not make the keys for the connection.");
+
+        // ---- Sealed from here on ----
+        {
+            std::vector<std::uint8_t> greeting;
+            greeting.push_back(ownVideo?1:0);   // what this side can take: 1 H.264
+            std::lock_guard guard(lock);
+            const auto name=TextBody(ownName.substr(0,NameMost));
+            greeting.insert(greeting.end(),name.begin(),name.end());
             pendingOther.clear();
             pendingPicture.clear();
             pendingVideo.clear();
             pendingVideoBytes=0;
-            pendingOther.push_back(Message(Hello,hello));
+            pendingOther.push_back(Message(Hello,greeting));
         }
-        Log(L"visit: connection open (%s), greeting",Where().c_str());
+        Log(L"visit: code proved (%s), greeting",Where().c_str());
 
-        std::vector<std::uint8_t> in,out;
+        std::vector<std::uint8_t> in,out,sealed,opened;
         size_t outAt=0;
         bool outPicture=false;
         std::vector<std::uint8_t> chunk(1<<16);
-        const auto opened=std::chrono::steady_clock::now();
+        const auto opened_at=Clock::now();
         while(!stop)
         {
-            if(!greeted&&std::chrono::steady_clock::now()-opened>std::chrono::seconds(10))
-                return T(L"相手から挨拶が来ませんでした。",L"The other side never greeted.");
+            if(!greeted&&Clock::now()-opened_at>HandshakeTime)return T(L"相手から挨拶が来ませんでした。",L"The other side never greeted.");
             if(outAt>=out.size())
             {
                 out.clear();outAt=0;outPicture=false;
-                std::lock_guard guard(lock);
-                if(!pendingOther.empty()){out.swap(pendingOther.front());pendingOther.pop_front();}
-                else if(!pendingVideo.empty())
                 {
-                    out.swap(pendingVideo.front());
-                    pendingVideo.pop_front();
-                    pendingVideoBytes-=std::min(pendingVideoBytes,out.size());
-                    ++counts.sentVideo;
+                    std::lock_guard guard(lock);
+                    if(!pendingOther.empty()){out.swap(pendingOther.front());pendingOther.pop_front();}
+                    else if(!pendingVideo.empty())
+                    {
+                        out.swap(pendingVideo.front());
+                        pendingVideo.pop_front();
+                        pendingVideoBytes-=std::min(pendingVideoBytes,out.size());
+                        ++counts.sentVideo;
+                    }
+                    else if(!pendingPicture.empty()){out.swap(pendingPicture);pendingPicture.clear();outPicture=true;}
                 }
-                else if(!pendingPicture.empty()){out.swap(pendingPicture);pendingPicture.clear();outPicture=true;}
+                // Sealed: what follows its length (its kind and contents) goes as length, sealed.
+                if(!out.empty())
+                {
+                    if(!sealer.Seal(out.data()+4,out.size()-4,sealed))return lost;
+                    out.clear();
+                    PutValue<std::uint32_t>(out,static_cast<std::uint32_t>(sealed.size()));
+                    out.insert(out.end(),sealed.begin(),sealed.end());
+                }
             }
             fd_set r,w;
             FD_ZERO(&r);FD_ZERO(&w);FD_SET(s,&r);
             if(outAt<out.size())FD_SET(s,&w);
             timeval wait{0,10000};
-            if(select(0,&r,&w,nullptr,&wait)<0)return T(L"接続が切れました。",L"The connection was lost.");
+            if(select(0,&r,&w,nullptr,&wait)<0)return lost;
             if(FD_ISSET(s,&r))
             {
                 const int got=recv(s,reinterpret_cast<char*>(chunk.data()),static_cast<int>(chunk.size()),0);
                 if(got==0)return T(L"相手が帰りました。",L"The other side left.");
                 if(got<0&&WSAGetLastError()==WSAECONNRESET)return T(L"相手が帰りました。",L"The other side left.");
-                if(got<0&&WSAGetLastError()!=WSAEWOULDBLOCK)return T(L"接続が切れました。",L"The connection was lost.");
+                if(got<0&&WSAGetLastError()!=WSAEWOULDBLOCK)return lost;
                 if(got>0)
                 {
                     in.insert(in.end(),chunk.begin(),chunk.begin()+got);
                     {std::lock_guard guard(lock);counts.receivedBytes+=static_cast<std::uint64_t>(got);}
                     size_t at=0;
-                    while(in.size()-at>=5)
+                    while(in.size()-at>=4)
                     {
                         std::uint32_t length=0;
                         std::memcpy(&length,in.data()+at,4);
-                        if(length==0||length>Largest)return T(L"相手から読めないものが届きました。",L"Something unreadable came from the other side.");
+                        if(length<=Crypto::Cipher::Tag||length>Largest)return T(L"相手から読めないものが届きました。",L"Something unreadable came from the other side.");
                         if(in.size()-at-4<length)break;
-                        // Before the greeting, only a greeting.
-                        if(!greeted&&in[at+4]!=Hello)return T(L"相手が MikuMikuDesktopPerch の訪問ではありませんでした。",L"The other side is not a MikuMikuDesktopPerch visit.");
-                        if(std::wstring problem;!Handle(in[at+4],in.data()+at+5,length-1,problem))return problem;
+                        if(!opener.Open(in.data()+at+4,length,opened)||opened.empty())
+                            return T(L"届いたデータが壊れているか、書き換えられていたので、切断しました。",L"Something that came was broken or tampered with, so the line was closed.");
+                        const std::uint8_t kind=opened[0];
+                        if(opened.size()-1>MostFor(kind))return T(L"相手から大きすぎるデータが届いたので、切断しました。",L"Something too large came from the other side, so the line was closed.");
+                        if(!greeted&&kind!=Hello)return notOurs;
+                        if(std::wstring problem;!Handle(kind,opened.data()+1,opened.size()-1,problem))return problem;
                         at+=4+static_cast<size_t>(length);
                     }
                     in.erase(in.begin(),in.begin()+static_cast<std::ptrdiff_t>(at));
@@ -661,7 +892,7 @@ namespace MikuMikuDesktopPerch::Visit
             if(outAt<out.size()&&FD_ISSET(s,&w))
             {
                 const int put=send(s,reinterpret_cast<const char*>(out.data()+outAt),static_cast<int>(std::min<size_t>(out.size()-outAt,1<<20)),0);
-                if(put<0&&WSAGetLastError()!=WSAEWOULDBLOCK)return T(L"接続が切れました。",L"The connection was lost.");
+                if(put<0&&WSAGetLastError()!=WSAEWOULDBLOCK)return lost;
                 if(put>0)
                 {
                     outAt+=static_cast<size_t>(put);

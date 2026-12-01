@@ -89,6 +89,7 @@
     <ClCompile Include="src\ApiServer.cpp" />
     <ClCompile Include="src\Visit.cpp" />
     <ClCompile Include="src\VisitVideo.cpp" />
+    <ClCompile Include="src\VisitCrypto.cpp" />
     <ClCompile Include="src\AudioDecode.cpp" />
     <ClCompile Include="src\ChatWindows.cpp" />
     <ClCompile Include="src\LocalChat.cpp" />
@@ -177,6 +178,7 @@
     <ClInclude Include="src\ApiServer.hpp" />
     <ClInclude Include="src\Visit.hpp" />
     <ClInclude Include="src\VisitVideo.hpp" />
+    <ClInclude Include="src\VisitCrypto.hpp" />
     <ClInclude Include="src\AudioDecode.hpp" />
     <ClInclude Include="src\BubbleText.hpp" />
     <ClInclude Include="src\Text.hpp" />

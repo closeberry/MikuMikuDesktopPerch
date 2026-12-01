@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <mutex>
@@ -42,6 +43,14 @@ namespace MikuMikuDesktopPerch::Visit
     // The connection: TCP for now (one side listens, the other joins it), on a thread of its
     // own. Pictures are sent newest first: one not yet on its way is replaced by a newer one,
     // so a slow line drops frames rather than falling behind.
+    //
+    // The other side is not trusted. The two first agree keys (ECDH P-256) and prove to each
+    // other that they know the pairing code the waiting side shows (HMAC-SHA256 over both
+    // keys): without it the joining side is turned away before anything else is read, and
+    // five such tries end the waiting. Everything after is sealed (AES-256-GCM, numbered, so
+    // nothing can be read, changed, replayed or reordered on the way). Every message is then
+    // checked before use: its size for its kind, its numbers, its text; chats, key requests
+    // and game messages are limited in rate, and what waits to be taken is bounded.
     class Link
     {
     public:
@@ -51,9 +60,13 @@ namespace MikuMikuDesktopPerch::Visit
         Link& operator=(const Link&)=delete;
 
         // where: a port (every network of this computer) or 127.0.0.1:port (this computer only).
-        bool Listen(const std::wstring& where,const std::wstring& name,std::wstring& error);
-        // address: host or host:port (DefaultPort when none).
-        bool Join(const std::wstring& address,const std::wstring& name,std::wstring& error);
+        // code: the pairing code the joining side must give (empty: a new one, see Code).
+        bool Listen(const std::wstring& where,const std::wstring& code,const std::wstring& name,std::wstring& error);
+        // address: host or host:port (DefaultPort when none); code: the one the other side shows.
+        bool Join(const std::wstring& address,const std::wstring& code,const std::wstring& name,std::wstring& error);
+        std::wstring Code() const;        // the pairing code, as shown (XXXX-XXXX)
+        // A pairing code as typed: letters and digits only, upper case (empty: not one).
+        static std::wstring NormalCode(const std::wstring& typed);
         void Close();
 
         Status State() const {return status.load();}
@@ -77,6 +90,8 @@ namespace MikuMikuDesktopPerch::Visit
         size_t VideoBacklog() const;
         void AskForKey();                             // the stream could not be read: start a new run
         bool TakeKeyRequest(){return keyAsked.exchange(false);}
+        // Coded frames were let go (too many, too fast): the stream has a gap, decode afresh.
+        bool TakeVideoGap(){return videoGap.exchange(false);}
 
         // Games played together (main.cpp says what the bytes mean), in order.
         void SendGame(const std::vector<std::uint8_t>& body);
@@ -92,6 +107,13 @@ namespace MikuMikuDesktopPerch::Visit
         void Fail(const std::wstring& why);
         std::wstring Serve(std::uintptr_t socket);
         bool Handle(std::uint8_t type,const std::uint8_t* data,size_t size,std::wstring& problem);
+        // So many of a kind a second, a few more at once.
+        struct Rate
+        {
+            double perSecond=1,burst=1,tokens=-1;
+            std::chrono::steady_clock::time_point last{};
+            bool Take();
+        };
 
         std::thread thread;
         std::atomic<Status> status{Status::Off};
@@ -105,7 +127,11 @@ namespace MikuMikuDesktopPerch::Visit
         size_t pendingVideoBytes=0;
         std::vector<Coded> receivedVideo;
         std::vector<std::vector<std::uint8_t>> receivedGame;
-        std::atomic<bool> ownVideo{false},peerVideo{false},keyAsked{false};
+        std::atomic<bool> ownVideo{false},peerVideo{false},keyAsked{false},videoGap{false};
+        std::string code;                   // the pairing code, normal form (NormalCode)
+        bool listening=false;               // this side waits (the other joins)
+        int wrongTries=0;                   // connections that did not prove the code
+        Rate chatRate{0.5,5},keyRate{0.5,2},gameRate{20,40},videoRate{75,150};
         std::optional<Picture> received;
         std::vector<std::wstring> chats;
         Counts counts;

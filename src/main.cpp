@@ -438,6 +438,7 @@ namespace
         bool autoPlay=false;                   // --visit ... auto: accept and play by themselves (tests)
         bool gameOpen=false;                   // our board for a game with them is open
         bool logging=false;                    // --visit ... log: measure and record each picture (costs time)
+        int refused=0;                         // her pictures passed over (too large, too far off)
         // Ours as measured each frame drawn: a picture comes back from the GPU a frame or two
         // late, and goes out with its own frame's marks (the window moves and resizes meanwhile).
         struct Marks {std::uint64_t frame=0;float feetX=0,feetY=0,headX=0,headY=0,pixelsPerMetre=1,x=0,floorHalf=0;};
@@ -1877,7 +1878,7 @@ namespace
             else
             {
                 const std::wstring peer=visit.link->PeerName();
-                const std::wstring state=status==Visit::Status::Listening?Fmt(T(L"待っています（{0}）",L"Waiting ({0})"),{visit.link->Where()}):
+                const std::wstring state=status==Visit::Status::Listening?Fmt(T(L"待っています（{0}、合言葉 {1}）",L"Waiting ({0}, pairing code {1})"),{visit.link->Where(),visit.link->Code()}):
                                          status==Visit::Status::Connecting?Fmt(T(L"つないでいます（{0}）",L"Connecting ({0})"),{visit.link->Where()}):
                                          Fmt(T(L"{0} と一緒",L"With {0}"),{peer.empty()?visit.link->Where():peer});
                 AppendMenuW(visiting,MF_STRING|MF_GRAYED,0,state.c_str());
@@ -6024,7 +6025,8 @@ namespace
     }
 
     // listen: where to wait ("50505", "127.0.0.1:50505"); otherwise the address to join.
-    void StartVisit(bool listen,const std::wstring& address)
+    // code: listening, the pairing code to use (empty: a new one); joining, the one they show.
+    void StartVisit(bool listen,const std::wstring& address,const std::wstring& code)
     {
         if(app.mascots.empty())return;
         Mascot& me=*app.mascots.front();
@@ -6032,12 +6034,14 @@ namespace
         visit.link->SetVideo(Visit::VideoAvailable());
         std::wstring error;
         const std::wstring name=me.character.name.empty()?me.model.ModelName():me.character.name;
-        const bool ok=listen?visit.link->Listen(address,name,error):visit.link->Join(address,name,error);
+        const bool ok=listen?visit.link->Listen(address,code,name,error):visit.link->Join(address,code,name,error);
         if(!ok){me.bubble.ShowNotice(error);return;}
         visit.told=visit.link->State();
         visit.lastAt=-1;
         visit.number=0;
-        if(listen)me.bubble.ShowNotice(Fmt(T(L"{0} で待っています。",L"Waiting on {0}."),{visit.link->Where()}));
+        // The code is told to the one coming over (by message, by voice); without it no one gets in.
+        if(listen)me.bubble.ShowNotice(Fmt(T(L"{0} で待っています。来る人に合言葉「{1}」を伝えてください。",L"Waiting on {0}. Tell the one coming the pairing code {1}."),
+                                           {visit.link->Where(),visit.link->Code()}));
     }
 
     // ---- Games together (only Reversi so far) ----------------------------------------------
@@ -6450,8 +6454,19 @@ namespace
         stage(visit.outSeconds);
         // Hers, in: a picture as it is, or coded frames.
         if(Visit::Picture p;link.TakePicture(p)){visit.last=std::move(p);visit.lastAt=app.clock;visit.fresh=true;}
+        if(link.TakeVideoGap())
+        {
+            // Frames were let go on the way in (too many, too fast): decode afresh from a key frame.
+            std::wstring error;
+            visit.decoder.Start(error);
+            visit.decodingMarks.clear();
+            link.AskForKey();
+        }
+        bool badVideo=false;
         for(auto& c:link.TakeVideo())
         {
+            // Only the shapes our encoder makes reach the decoder (VideoLooksRight).
+            if(!Visit::VideoLooksRight(c.bytes.data(),c.bytes.size())){badVideo=true;break;}
             if(!visit.decoder.Started())
             {
                 if(std::wstring error;!visit.decoder.Start(error))break;
@@ -6485,6 +6500,13 @@ namespace
                 ++visit.decoded;
             }
         }
+        if(badVideo)
+        {
+            Trace(L"%.1f visit: video not of our shape came, closing",app.clock);
+            EndVisit();
+            if(!InGame(me))me.bubble.ShowNotice(T(L"相手から読めない映像が届いたので、切断しました。",L"Video that could not be read came from the other side, so the line was closed."));
+            return;
+        }
         // Late ones that came together are shown a little faster until caught up, not dropped
         // (a dropped frame shows as a small jump); only a long backlog is let go.
         if(!visit.ready.empty()&&app.clock-visit.readyShownAt>=(visit.ready.size()>1?0.6:0.9)/visit.SendRate)
@@ -6502,6 +6524,13 @@ namespace
         if(connected&&visit.lastAt>=0&&visit.last.floorHalf>0)
             visit.floorHalf=std::min({static_cast<float>((work.right-work.left)*0.5/mine),visit.last.floorHalf,visit.floorLimit>0?visit.floorLimit:1e9f});
         else visit.floorHalf=0;
+        // Whatever her numbers say, she is never shown taller than the screen is high, nor far
+        // off it: such a picture is passed over.
+        if(visit.fresh)
+        {
+            const double scale=mine/visit.last.pixelsPerMetre,at=middle+(visit.last.x+visit.shift)*mine;
+            if(visit.last.height*scale>(work.bottom-work.top)*1.2||at<work.left-2*mine||at>work.right+2*mine){visit.fresh=false;++visit.refused;}
+        }
         if(!connected||visit.lastAt<0||app.clock-visit.lastAt>3||app.paused)
         {
             visit.shown.Hide();
@@ -6630,7 +6659,7 @@ namespace
             OpenChatInput(VisitTalking(*app.mascots.front())?*app.mascots.front():m);
             break;
         case IdVisitListen:
-            StartVisit(true,std::to_wstring(Visit::Link::DefaultPort));
+            StartVisit(true,std::to_wstring(Visit::Link::DefaultPort),{});
             break;
         case IdVisitJoin:
         {
@@ -6638,9 +6667,11 @@ namespace
             Mascot& me=*app.mascots.front();
             const RECT r=FrameRect(me);
             const POINT ground=GroundPointOnScreen(me);
-            me.bubble.ShowNotice(T(L"相手のアドレスを入れてください（例: 192.168.1.10 や 192.168.1.10:50505）。",L"Enter the other side's address (e.g. 192.168.1.10 or 192.168.1.10:50505)."));
+            me.bubble.ShowNotice(T(L"相手のアドレスと合言葉を入れてください（例: 192.168.1.10 ABCD-EFGH）。",L"Enter the other side's address and pairing code (e.g. 192.168.1.10 ABCD-EFGH)."));
             me.chatInput.Open(me.hwnd,{(r.left+r.right)/2,ground.y-static_cast<LONG>(ModelHeightPixels(me)*0.12)},[](const std::wstring& address){
-                if(!address.empty())StartVisit(false,address);
+                // The address, then the code (anything after the first space).
+                const size_t space=address.find_first_of(L" \t\x3000");
+                if(!address.empty())StartVisit(false,address.substr(0,space),space==std::wstring::npos?std::wstring():address.substr(space+1));
             });
             break;
         }
@@ -7793,7 +7824,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
     bool snapshotDoze=false;         // --doze: doze off from the start
     // --visit [listen <port|127.0.0.1:port> | join <host[:port]> [say <text>]]: the visiting
     // prototype in the menu, and (with listen or join) started at once; say: a line 6 s after connecting.
-    std::wstring visitListen,visitJoin,visitSay;
+    std::wstring visitListen,visitJoin,visitSay,visitCode;
     std::array<std::wstring,2> snapshotGait;   // --walk-motion / --run-motion <vmd>: use that gait motion
     std::wstring snapshotFace;                 // --face-motion <vmd>: use that usual face
     std::optional<int> snapshotFps;           // --fps <n>: drawing rate for this run
@@ -8078,6 +8109,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
                 visit.menu=true;
                 if(i+2<argc&&std::wstring(argv[i+1])==L"listen"){visitListen=argv[i+2];i+=2;}
                 else if(i+2<argc&&std::wstring(argv[i+1])==L"join"){visitJoin=argv[i+2];i+=2;}
+                if(i+2<argc&&std::wstring(argv[i+1])==L"code"){visitCode=argv[i+2];i+=2;}
                 if(i+2<argc&&std::wstring(argv[i+1])==L"say"){visitSay=argv[i+2];i+=2;}
                 // Two on one computer: the other's copy is shown this far over, clear of her own window.
                 if(i+2<argc&&std::wstring(argv[i+1])==L"shift"){visit.shift=static_cast<float>(_wtof(argv[i+2]));i+=2;}
@@ -8936,8 +8968,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
         Updater::CleanUp();
     }
     ApplyApi();
-    if(!visitListen.empty())StartVisit(true,visitListen);
-    else if(!visitJoin.empty())StartVisit(false,visitJoin);
+    if(!visitListen.empty())StartVisit(true,visitListen,visitCode);
+    else if(!visitJoin.empty())StartVisit(false,visitJoin,visitCode);
     double visitConnectedAt=-1;   // --visit ... say: when the line is due
 
     // Diagnostics act on the first character.
@@ -9685,6 +9717,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
                         auto at=[&](double f){return m.empty()?0.0:m[std::min(m.size()-1,static_cast<size_t>(f*(m.size()-1)))];};
                         fwprintf(info,L"visit motion per tick: 10%% %.2f, 25%% %.2f, 50%% %.2f, 75%% %.2f, 90%% %.2f, 99%% %.2f\n",at(0.1),at(0.25),at(0.5),at(0.75),at(0.9),at(0.99));
                     }
+                    fwprintf(info,L"visit safety: code %s, %d of hers passed over\n",visit.link->Code().c_str(),visit.refused);
                     fwprintf(info,L"visit games: Reversi results (ours-theirs) %s; board open %d\n",OthelloRemoteResults().c_str(),visit.gameOpen?1:0);
                     fwprintf(info,L"visit floor: ours half %.2f m, theirs half %.2f m, shared half %.2f m; walked back %d times\n",
                              (WorkAreaOfWindow(m).right-WorkAreaOfWindow(m).left)*0.5/(m.pixelsPerUnit/0.08),visit.last.floorHalf,visit.floorHalf,visit.walkedBack);

@@ -24,6 +24,12 @@ namespace MikuMikuDesktopPerch::Visit
 
     bool VideoAvailable();   // both coders can be made here
 
+    // A coded frame from the other side, read before the decoder sees it: only the units the
+    // encoder makes (slices, SEI, the parameter sets, delimiters), and a sequence header only
+    // for baseline profile at exactly this frame size. The decoder is a big parser of outside
+    // data; this keeps what reaches it to the shape our own encoder sends.
+    bool VideoLooksRight(const std::uint8_t* data,size_t size);
+
     class VideoEncoder
     {
     public:

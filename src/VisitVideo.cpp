@@ -210,6 +210,94 @@ namespace MikuMikuDesktopPerch::Visit
         }
     }
 
+    namespace
+    {
+        // Bits of a sequence header (emulation prevention bytes taken out first).
+        struct Bits
+        {
+            std::vector<std::uint8_t> bytes;
+            size_t at=0;
+            bool bad=false;
+            unsigned Bit()
+            {
+                if(at>=bytes.size()*8){bad=true;return 0;}
+                const unsigned b=bytes[at/8]>>(7-at%8)&1;
+                ++at;
+                return b;
+            }
+            unsigned Get(int n){unsigned v=0;while(n--)v=v<<1|Bit();return v;}
+            unsigned Golomb()
+            {
+                int zeros=0;
+                while(!Bit()&&!bad)if(++zeros>31){bad=true;return 0;}
+                return (1u<<zeros)-1+Get(zeros);
+            }
+        };
+
+        bool SequenceHeaderRight(const std::uint8_t* nal,size_t size)
+        {
+            Bits b;
+            for(size_t i=1;i<size;++i)   // past the unit's header byte
+            {
+                if(i+2<size&&nal[i]==0&&nal[i+1]==0&&nal[i+2]==3){b.bytes.push_back(0);b.bytes.push_back(0);i+=2;continue;}
+                b.bytes.push_back(nal[i]);
+            }
+            const unsigned profile=b.Get(8);
+            b.Get(8);                               // constraint flags
+            const unsigned level=b.Get(8);
+            if(profile!=66||level>52||b.Golomb()>31)return false;   // baseline; the set's number
+            if(b.Golomb()>12)return false;          // log2 of the frame numbers' range, less 4
+            const unsigned order=b.Golomb();
+            if(order==0){if(b.Golomb()>12)return false;}
+            else if(order!=2)return false;
+            if(b.Golomb()>16)return false;          // reference frames
+            b.Get(1);
+            const unsigned across=b.Golomb()+1,down=b.Golomb()+1;
+            const bool frames=b.Bit()==1;
+            return !b.bad&&frames&&across*16==static_cast<unsigned>(W)&&down*16==static_cast<unsigned>(2*H);
+        }
+    }
+
+    bool VideoLooksRight(const std::uint8_t* data,size_t size)
+    {
+        if(!data||size<5||size>(512u<<10))return false;
+        // The units, each after a start code (00 00 01, or 00 00 00 01).
+        std::vector<std::pair<size_t,size_t>> units;
+        size_t start=std::string::npos;
+        for(size_t i=0;i+2<size;++i)
+            if(data[i]==0&&data[i+1]==0&&data[i+2]==1)
+            {
+                if(start!=std::string::npos)
+                {
+                    size_t end=i;
+                    while(end>start&&data[end-1]==0)--end;
+                    units.push_back({start,end});
+                }
+                start=i+3;
+                i+=2;
+            }
+        if(start==std::string::npos||start>=size)return false;
+        if(data[0]!=0)return false;   // nothing before the first start code
+        units.push_back({start,size});
+        if(units.size()>64)return false;
+        bool slice=false;
+        for(const auto& [from,to]:units)
+        {
+            if(to<=from)return false;
+            const std::uint8_t header=data[from];
+            if(header&0x80)return false;              // the forbidden bit
+            const int type=header&31;
+            switch(type)
+            {
+            case 1:case 5:slice=true;break;           // slices
+            case 6:case 8:case 9:break;               // SEI, picture parameters, delimiter
+            case 7:if(!SequenceHeaderRight(data+from,to-from))return false;break;
+            default:return false;
+            }
+        }
+        return slice;
+    }
+
     bool VideoAvailable()
     {
         static const bool available=[]{
