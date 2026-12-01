@@ -243,7 +243,9 @@ namespace MikuMikuDesktopPerch::Visit
         s->t.As(&s->codec);
         SetCodec(s->codec.Get(),CODECAPI_AVEncCommonRateControlMode,eAVEncCommonRateControlMode_CBR);
         SetCodec(s->codec.Get(),CODECAPI_AVEncCommonMeanBitRate,static_cast<ULONG>(bitsPerSecond));
-        SetCodec(s->codec.Get(),CODECAPI_AVEncMPVGOPSize,static_cast<ULONG>(fps*4));
+        // Key frames only at the start and when asked for: the line (TCP) loses nothing, and a
+        // key frame every few seconds showed as a slight pulse in the picture.
+        SetCodec(s->codec.Get(),CODECAPI_AVEncMPVGOPSize,static_cast<ULONG>(fps*600));
         SetCodec(s->codec.Get(),CODECAPI_AVEncMPVDefaultBPictureCount,0);
         SetCodecBool(s->codec.Get(),CODECAPI_AVLowLatencyMode,true);
         auto out=VideoType(MFVideoFormat_H264,fps);
@@ -262,16 +264,23 @@ namespace MikuMikuDesktopPerch::Visit
         return true;
     }
 
-    bool VideoEncoder::Encode(const VideoFrame& frame,bool key,std::vector<std::vector<std::uint8_t>>& coded)
+    void VideoEncoder::SetBitRate(int bitsPerSecond)
+    {
+        if(state)SetCodec(state->codec.Get(),CODECAPI_AVEncCommonMeanBitRate,static_cast<ULONG>(bitsPerSecond));
+    }
+
+    bool VideoEncoder::Encode(const VideoFrame& frame,bool key,double seconds,std::vector<std::vector<std::uint8_t>>& coded)
     {
         if(!state||frame.pixels.size()<static_cast<size_t>(W)*H*4)return false;
         State& s=*state;
         ToNv12(frame.pixels,s.nv12);
         auto sample=SampleOf(s.nv12.data(),s.nv12.size());
         if(!sample)return false;
-        sample->SetSampleTime(s.time);
+        // Its real time, so the rate control spreads the bits over time, not over frames.
+        const LONGLONG at=std::max(s.time,static_cast<LONGLONG>(seconds*10'000'000.0));
+        sample->SetSampleTime(at);
         sample->SetSampleDuration(s.duration);
-        s.time+=s.duration;
+        s.time=at+1;
         if(key)SetCodec(s.codec.Get(),CODECAPI_AVEncVideoForceKeyFrame,1);
         auto take=[&coded](IMFSample* got){
             ComPtr<IMFMediaBuffer> buffer;

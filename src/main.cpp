@@ -429,6 +429,7 @@ namespace
         Visit::Status told=Visit::Status::Off; // the state last told
         int linesSent=0,linesHeard=0;
         float shift=0;                         // --visit ... shift <m>: hers shown this far over (tests on one computer)
+        bool logging=false;                    // --visit ... log: measure and record each picture (costs time)
         // Ours as measured each frame drawn: a picture comes back from the GPU a frame or two
         // late, and goes out with its own frame's marks (the window moves and resizes meanwhile).
         struct Marks {std::uint64_t frame=0;float feetX=0,feetY=0,headX=0,headY=0,pixelsPerMetre=1,x=0,floorHalf=0;};
@@ -449,6 +450,18 @@ namespace
         // each picture was shown: what the eye follows.
         double bodyX=0,previousBodyStep=0;
         int bodyBack=0;
+        // Jitter while she walks: the body's second difference over three pictures shown at
+        // even spacing (0 for steady walking), px.
+        double bodyX0=0,bodyAt0=-1;
+        std::vector<double> jitter;
+        // Each picture of hers shown (diagnostics: written beside the snapshot): when, its
+        // number, where she stands (m), its feet and the drawn part's middle in it (px), its
+        // pixels a metre, and where that middle fell on this screen.
+        struct Shown {double at;std::uint32_t number;float x,feetX,middle,ppm;double screen;};
+        std::vector<Shown> shownLog;
+        // Ours as sent (the same measures, before coding), and as drawn before any cutting.
+        struct Sent {double at;std::uint32_t number;float x,feetX,middle,ppm,rawFeetX,rawMiddle;};
+        std::vector<Sent> sentLog;
         std::vector<double> bodySteps,gaps;
         double shownAt=-1;
         // H.264 (VisitVideo.hpp) when both sides can, else pictures as they are.
@@ -464,10 +477,30 @@ namespace
         int encoded=0,decoded=0,skipped=0,decodeErrors=0;
         double encodeSeconds=0,decodeSeconds=0;
         std::uint64_t codedBytes=0;
-        static constexpr int VideoBitsPerSecond=1'200'000;
+        static constexpr int VideoBitsPerSecond=1'500'000;   // moving, at SendRate
+        // Standing still (idle motion and all, only small changes): fewer frames, fewer bits;
+        // moving again: back at once. Measured each SendRate tick against the frame before.
+        static constexpr double StillRate=8,StillAfter=0.5;
+        static constexpr int StillBitsPerSecond=300'000;
+        static constexpr double StillBelow=2.0;   // mean change per sampled channel where she is drawn, 0-255 (standing: about 1.3 at the middle)
+        std::vector<std::uint8_t> previousSample;  // every 4th pixel of the frame before
+        float lastSentX=0;
+        double movingAt=-1e9,stillSendAt=0;
+        bool slow=false;
+        std::vector<double> motions;
+        int fastFrames=0,slowFrames=0;
+        std::uint64_t fastBytes=0,slowBytes=0;
+        double slowSeconds=0,startedAt=-1;
         static constexpr size_t VideoBacklogLimit=192*1024;   // bytes still to go before frames are left out
-        static constexpr int MaxHeight=480;    // pictures are sent at most this high
-        static constexpr double SendRate=20;   // pictures a second
+        static constexpr int MaxHeight=500;    // pictures are sent at most this high
+        static constexpr double ModelHeight=400;   // her height in the pictures sent, px (the frame is 512)
+        int fitShrunk=0,fitFrames=0,cutFrames=0,movedFrames=0;
+        double outSeconds=0,inSeconds=0;       // UpdateVisit's time: ours out, hers in and shown
+        int updates=0;   // frames sent, cut out (feet not at their point), shrunk further to fit
+        double fitLeast=1;
+        int widest=0;                          // the widest drawn part, px
+        float ppmLeast=1e9f,ppmMost=0;         // hers as received: pixels a metre in her frames
+        static constexpr double SendRate=30;   // pictures a second while moving (20 looked choppy walking)
     } visit;
 
     CharacterSettings& Own(const Mascot& m){return app.settings.characters[m.slot];}
@@ -6009,11 +6042,12 @@ namespace
         for(const auto& m:app.mascots)m->renderer.SetCapture(false);
     }
 
-    // A picture into a video frame: the drawn part cut out, scaled down if it would not fit,
-    // standing centred on the frame's bottom. marks: its marks moved with it.
+    // A picture into a video frame: her feet at one point of the frame (the middle, a little
+    // above the bottom), so what is drawn moves in it only as she moves; marks: its marks
+    // moved with it. Only what would not fit that way is cut out, scaled down and centred.
     bool VisitFrame(const Visit::Picture& p,Visit::VideoFrame& frame,Visit::Picture& marks)
     {
-        constexpr int W=Visit::VideoFrame::Width,H=Visit::VideoFrame::Height,Margin=2;
+        constexpr int W=Visit::VideoFrame::Width,H=Visit::VideoFrame::Height,Margin=2,FeetRoom=16;
         int x0=p.width,y0=p.height,x1=-1,y1=-1;
         for(int y=0;y<p.height;++y)
         {
@@ -6022,6 +6056,25 @@ namespace
                 if(row[x*4+3]){x0=std::min(x0,x);x1=std::max(x1,x);y0=std::min(y0,y);y1=std::max(y1,y);}
         }
         if(x1<0)return false;   // nothing drawn
+        ++visit.fitFrames;
+        if(x1-x0<W&&y1-y0<H)
+        {
+            // Off its point only as far as it must to fit: moved whole pixels, never scaled.
+            const int ox=std::clamp(static_cast<int>(std::lround(W*0.5-p.feetX)),-x0,W-1-x1);
+            const int oy=std::clamp(static_cast<int>(std::lround(H-FeetRoom-p.feetY)),-y0,H-1-y1);
+            {
+                frame.pixels.assign(static_cast<size_t>(W)*H*4,0);
+                for(int y=y0;y<=y1;++y)
+                    std::memcpy(frame.pixels.data()+(static_cast<size_t>(y+oy)*W+x0+ox)*4,p.pixels.data()+(static_cast<size_t>(y)*p.width+x0)*4,static_cast<size_t>(x1-x0+1)*4);
+                marks=p;
+                marks.pixels.clear();
+                marks.width=W;marks.height=H;
+                marks.feetX+=ox;marks.feetY+=oy;marks.headX+=ox;marks.headY+=oy;
+                visit.widest=std::max(visit.widest,x1-x0+1);
+                if(ox!=std::lround(W*0.5-p.feetX)||oy!=std::lround(H-FeetRoom-p.feetY))++visit.movedFrames;
+                return true;
+            }
+        }
         x0=std::max(0,x0-Margin);y0=std::max(0,y0-Margin);x1=std::min(p.width-1,x1+Margin);y1=std::min(p.height-1,y1+Margin);
         Visit::Picture cut;
         cut.width=x1-x0+1;cut.height=y1-y0+1;
@@ -6031,6 +6084,9 @@ namespace
         cut.feetX=p.feetX-x0;cut.feetY=p.feetY-y0;cut.headX=p.headX-x0;cut.headY=p.headY-y0;
         cut.pixelsPerMetre=p.pixelsPerMetre;cut.x=p.x;cut.floorHalf=p.floorHalf;cut.number=p.number;
         const double fit=std::min({1.0,static_cast<double>(W-2*Margin)/cut.width,static_cast<double>(H-2*Margin)/cut.height});
+        ++visit.cutFrames;
+        visit.widest=std::max(visit.widest,cut.width);
+        if(fit<1){++visit.fitShrunk;visit.fitLeast=std::min(visit.fitLeast,fit);}
         if(fit<1)Visit::Shrink(cut,std::max(1,static_cast<int>(cut.height*fit)));
         const int ox=(W-cut.width)/2,oy=H-Margin-cut.height;
         frame.pixels.assign(static_cast<size_t>(W)*H*4,0);
@@ -6083,6 +6139,10 @@ namespace
         const bool connected=status==Visit::Status::Connected;
         const bool home=!InGame(me);
 
+        LARGE_INTEGER stageStart{},stageHz{};
+        QueryPerformanceFrequency(&stageHz);
+        QueryPerformanceCounter(&stageStart);
+        auto stage=[&](double& total){LARGE_INTEGER now{};QueryPerformanceCounter(&now);total+=static_cast<double>(now.QuadPart-stageStart.QuadPart)/stageHz.QuadPart;stageStart=now;};
         // Ours, out. This frame (just drawn) measured first.
         if(connected&&home)
         {
@@ -6098,7 +6158,14 @@ namespace
                 k.headY=static_cast<float>(at.y-ModelHeightPixels(me)*0.13);
             }
             k.pixelsPerMetre=me.pixelsPerUnit/0.08f;   // 1 MMD unit = 8 cm
-            // The frame is drawn at windowX rounded, shifted by the fraction (PlaceFrame).
+            // The frame is drawn at windowX rounded and shifted by the fraction left (PlaceFrame):
+            // what is in the picture sits that much further over than Project's whole pixels say.
+            {
+                const POINT whole=WindowPixel(me);
+                const float shiftX=static_cast<float>(me.windowX-whole.x),shiftY=static_cast<float>(me.windowY-whole.y);
+                k.feetX+=shiftX;k.headX+=shiftX;
+                k.feetY+=shiftY;k.headY+=shiftY;
+            }
             const RECT floor=WorkAreaOfWindow(me);
             k.x=static_cast<float>((me.windowX+feet.x-(floor.left+floor.right)*0.5)/k.pixelsPerMetre);
             k.floorHalf=static_cast<float>((floor.right-floor.left)*0.5/k.pixelsPerMetre);
@@ -6127,19 +6194,72 @@ namespace
                     p.feetX=k->feetX;p.feetY=k->feetY;p.headX=k->headX;p.headY=k->headY;
                     p.pixelsPerMetre=k->pixelsPerMetre;p.x=k->x;p.floorHalf=k->floorHalf;
                     p.number=++visit.number;
-                    Visit::Shrink(p,visit.MaxHeight);
+                    // One factor for her (her height on the screen), not one per frame.
+                    if(const double factor=visit.ModelHeight/std::max(1.0,ModelHeightPixels(me));factor<1)Visit::ShrinkBy(p,factor);
                     Visit::Picture marks;
                     Visit::VideoFrame frame;
                     if(!visit.video)link.SendPicture(p);
                     else if(link.VideoBacklog()>visit.VideoBacklogLimit)++visit.skipped;   // the line is behind: this one is left out
                     else if(VisitFrame(p,frame,marks))
                     {
+                        if(visit.logging&&visit.sentLog.size()<20000)
+                        {
+                            auto middleOf=[](const std::vector<std::uint8_t>& px,int w,int h){
+                                double sum=0,weighted=0;
+                                for(int y=0;y<h;y+=2)for(int x=0;x<w;++x)
+                                    if(const int a=px[(static_cast<size_t>(y)*w+x)*4+3]){sum+=a;weighted+=static_cast<double>(a)*x;}
+                                return sum>0?weighted/sum:0.0;};
+                            visit.sentLog.push_back({app.clock,marks.number,marks.x,marks.feetX,
+                                static_cast<float>(middleOf(frame.pixels,Visit::VideoFrame::Width,Visit::VideoFrame::Height)),marks.pixelsPerMetre,
+                                p.feetX,static_cast<float>(middleOf(p.pixels,p.width,p.height))});
+                        }
+                        // How much it changed since the frame before (every 4th pixel each way).
+                        std::vector<std::uint8_t> sample;
+                        sample.reserve(static_cast<size_t>(Visit::VideoFrame::Width/4)*(Visit::VideoFrame::Height/4)*4);
+                        for(int y=0;y<Visit::VideoFrame::Height;y+=4)
+                            for(int x=0;x<Visit::VideoFrame::Width;x+=4)
+                            {
+                                const std::uint8_t* q=frame.pixels.data()+(static_cast<size_t>(y)*Visit::VideoFrame::Width+x)*4;
+                                sample.insert(sample.end(),q,q+4);
+                            }
+                        // Over the samples drawn in either frame: the frame's empty part would thin it.
+                        double motion=255;
+                        if(visit.previousSample.size()==sample.size())
+                        {
+                            std::uint64_t sum=0,drawn=0;
+                            for(size_t i=0;i<sample.size();i+=4)
+                            {
+                                if(!sample[i+3]&&!visit.previousSample[i+3])continue;
+                                ++drawn;
+                                for(size_t c=0;c<4;++c)sum+=static_cast<std::uint64_t>(std::abs(sample[i+c]-visit.previousSample[i+c]));
+                            }
+                            motion=drawn?static_cast<double>(sum)/(drawn*4):0.0;
+                        }
+                        visit.previousSample.swap(sample);
+                        // Walking across moves her without much change inside the frame.
+                        if(visit.encoded>0&&std::abs(marks.x-visit.lastSentX)*marks.pixelsPerMetre>1.5)motion=std::max(motion,visit.StillBelow*2);
+                        visit.motions.push_back(motion);
+                        if(motion>=visit.StillBelow)visit.movingAt=app.clock;
+                        const bool still=app.clock-visit.movingAt>=visit.StillAfter;
+                        if(still!=visit.slow)
+                        {
+                            visit.slow=still;
+                            visit.encoder.SetBitRate(still?visit.StillBitsPerSecond:visit.VideoBitsPerSecond);
+                            Trace(L"%.1f visit: %s",app.clock,still?L"still: fewer frames":L"moving: every frame");
+                        }
+                        const bool due=!still||app.clock>=visit.stillSendAt;
+                        if(still&&due)visit.stillSendAt=app.clock+1.0/visit.StillRate;
+                        if(visit.startedAt<0)visit.startedAt=app.clock;
+                        if(still)visit.slowSeconds+=1.0/visit.SendRate;
+                        if(due)
+                    {
+                        visit.lastSentX=marks.x;
                         if(link.TakeKeyRequest())visit.keyNext=true;
                         std::vector<std::vector<std::uint8_t>> coded;
                         LARGE_INTEGER t0{},t1{},hz{};
                         QueryPerformanceCounter(&t0);
                         visit.codingMarks.push_back(marks);
-                        const bool ok=visit.encoder.Encode(frame,visit.keyNext,coded);
+                        const bool ok=visit.encoder.Encode(frame,visit.keyNext,app.clock,coded);
                         QueryPerformanceCounter(&t1);QueryPerformanceFrequency(&hz);
                         visit.encodeSeconds+=static_cast<double>(t1.QuadPart-t0.QuadPart)/hz.QuadPart;
                         if(!ok)
@@ -6159,14 +6279,18 @@ namespace
                                 visit.codingMarks.pop_front();
                                 visit.codedBytes+=bytes.size();
                                 ++visit.encoded;
+                                (visit.slow?visit.slowBytes:visit.fastBytes)+=bytes.size();
+                                ++(visit.slow?visit.slowFrames:visit.fastFrames);
                             }
                             while(visit.codingMarks.size()>8)visit.codingMarks.pop_front();
                         }
+                    }
                     }
                 }
             }
         }
 
+        stage(visit.outSeconds);
         // Hers, in: a picture as it is, or coded frames.
         if(Visit::Picture p;link.TakePicture(p)){visit.last=std::move(p);visit.lastAt=app.clock;visit.fresh=true;}
         for(auto& c:link.TakeVideo())
@@ -6204,9 +6328,11 @@ namespace
                 ++visit.decoded;
             }
         }
-        if(!visit.ready.empty()&&(app.clock-visit.readyShownAt>=0.9/visit.SendRate||visit.ready.size()>2))
+        // Late ones that came together are shown a little faster until caught up, not dropped
+        // (a dropped frame shows as a small jump); only a long backlog is let go.
+        if(!visit.ready.empty()&&app.clock-visit.readyShownAt>=(visit.ready.size()>1?0.6:0.9)/visit.SendRate)
         {
-            while(visit.ready.size()>3)visit.ready.pop_front();
+            while(visit.ready.size()>8)visit.ready.pop_front();
             visit.last=std::move(visit.ready.front());
             visit.ready.pop_front();
             visit.lastAt=app.clock;
@@ -6227,7 +6353,9 @@ namespace
         else if(visit.fresh)
         {
             visit.fresh=false;
-            const POINT feet{static_cast<LONG>(std::lround(middle+(visit.last.x+visit.shift)*mine)),work.bottom};
+            visit.ppmLeast=std::min(visit.ppmLeast,visit.last.pixelsPerMetre);visit.ppmMost=std::max(visit.ppmMost,visit.last.pixelsPerMetre);
+            const double feetAt=middle+(visit.last.x+visit.shift)*mine;
+            const POINT feet{static_cast<LONG>(std::lround(feetAt)),work.bottom};
             if(visit.feetX!=0)
             {
                 const double step=feet.x-visit.feetX;
@@ -6237,8 +6365,9 @@ namespace
                 ++visit.steps;
             }
             visit.feetX=feet.x;
+            if(visit.logging)
             {
-                // The drawn part's middle, weighted by alpha, on this screen.
+                // The drawn part's middle, weighted by alpha, on this screen (diagnostics).
                 const Visit::Picture& q=visit.last;
                 double sum=0,weighted=0;
                 for(int y=0;y<q.height;y+=2)
@@ -6247,7 +6376,18 @@ namespace
                 if(sum>0)
                 {
                     const double scale=mine/q.pixelsPerMetre;
-                    const double body=feet.x+(weighted/sum-q.feetX)*scale;
+                    visit.shown.Show(visit.last,feetAt,work.bottom,static_cast<float>(scale));
+                    const double body=visit.shown.Left()+(weighted/sum)*scale;
+                    if(visit.shownLog.size()<20000)
+                        visit.shownLog.push_back({app.clock,q.number,q.x,q.feetX,static_cast<float>(weighted/sum),q.pixelsPerMetre,body});
+                    if(visit.shownAt>=0&&visit.bodyAt0>=0)
+                    {
+                        const double g1=visit.shownAt-visit.bodyAt0,g2=app.clock-visit.shownAt;
+                        if(std::abs(g1-g2)<0.006&&std::abs(body-visit.bodyX0)>2)
+                            visit.jitter.push_back(std::abs(body-2*visit.bodyX+visit.bodyX0));
+                    }
+                    visit.bodyX0=visit.bodyX;
+                    visit.bodyAt0=visit.shownAt;
                     if(visit.shownAt>=0)
                     {
                         const double step=body-visit.bodyX;
@@ -6259,10 +6399,13 @@ namespace
                     visit.bodyX=body;
                     visit.shownAt=app.clock;
                 }
+                else visit.shown.Show(visit.last,feetAt,work.bottom,mine/visit.last.pixelsPerMetre);
             }
-            visit.shown.Show(visit.last,feet,mine/visit.last.pixelsPerMetre);
+            else visit.shown.Show(visit.last,feetAt,work.bottom,mine/visit.last.pixelsPerMetre);
         }
 
+        stage(visit.inSeconds);
+        ++visit.updates;
         // Her lines.
         for(const auto& line:link.TakeChats())
         {
@@ -7779,6 +7922,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
                 // Two on one computer: the other's copy is shown this far over, clear of her own window.
                 if(i+2<argc&&std::wstring(argv[i+1])==L"shift"){visit.shift=static_cast<float>(_wtof(argv[i+2]));i+=2;}
                 if(i+1<argc&&std::wstring(argv[i+1])==L"latemarks"){visit.lateMarks=true;++i;}
+                if(i+1<argc&&std::wstring(argv[i+1])==L"log"){visit.logging=true;++i;}
                 if(i+2<argc&&std::wstring(argv[i+1])==L"floor"){visit.floorLimit=static_cast<float>(_wtof(argv[i+2]));i+=2;}
             }
             else if(arg==L"--banter")
@@ -9294,6 +9438,18 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
             // The visitor's last picture as it came, and her bubble.
             if(visit.link&&visit.last.width>0)
                 WritePng(snapshotPath+L".visitor.png",static_cast<UINT>(visit.last.width),static_cast<UINT>(visit.last.height),static_cast<UINT>(visit.last.width*4),visit.last.pixels.data());
+            if(FILE* log=nullptr;visit.link&&!visit.sentLog.empty()&&_wfopen_s(&log,(snapshotPath+L".sent.csv").c_str(),L"w")==0&&log)
+            {
+                fwprintf(log,L"at,number,x,feetX,middle,ppm,rawFeetX,rawMiddle\n");
+                for(const auto& e:visit.sentLog)fwprintf(log,L"%.4f,%u,%.5f,%.3f,%.3f,%.3f,%.3f,%.3f\n",e.at,e.number,e.x,e.feetX,e.middle,e.ppm,e.rawFeetX,e.rawMiddle);
+                fclose(log);
+            }
+            if(FILE* log=nullptr;visit.link&&!visit.shownLog.empty()&&_wfopen_s(&log,(snapshotPath+L".visit.csv").c_str(),L"w")==0&&log)
+            {
+                fwprintf(log,L"at,number,x,feetX,middle,ppm,screen\n");
+                for(const auto& e:visit.shownLog)fwprintf(log,L"%.4f,%u,%.5f,%.3f,%.3f,%.3f,%.3f\n",e.at,e.number,e.x,e.feetX,e.middle,e.ppm,e.screen);
+                fclose(log);
+            }
             if(AlbumLayer bubble;visit.bubble.Picture(bubble.pixels,bubble.rect))
             {
                 const UINT bw=static_cast<UINT>(bubble.rect.right-bubble.rect.left),bh=static_cast<UINT>(bubble.rect.bottom-bubble.rect.top);
@@ -9352,6 +9508,21 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
                              visit.skipped,visit.decoded,visit.decoded?visit.decodeSeconds*1000/visit.decoded:0.0,visit.decodeErrors,c.receivedVideo,
                              c.receivedVideo?c.videoBytes/1024.0/c.receivedVideo:0.0,c.keysAsked);
                     fwprintf(info,L"visit decoder: %s\n",visit.decoder.Describe().c_str());
+                    fwprintf(info,L"visit time a frame: ours out %.2f ms (coding %.2f), hers in %.2f ms (decoding %.2f, showing %.2f); %d frames, %.1f a second\n",
+                             visit.updates?visit.outSeconds*1000/visit.updates:0.0,visit.updates?visit.encodeSeconds*1000/visit.updates:0.0,
+                             visit.updates?visit.inSeconds*1000/visit.updates:0.0,visit.updates?visit.decodeSeconds*1000/visit.updates:0.0,
+                             visit.updates?visit.shown.Seconds()*1000/visit.updates:0.0,visit.updates,app.clock>0?visit.updates/app.clock:0.0);
+                    {
+                        const double span=visit.startedAt>=0?app.clock-visit.startedAt:0,moving=span-visit.slowSeconds;
+                        fwprintf(info,L"visit pace: still %.1f s of %.1f s; moving %d frames %.1f KB a frame (%.0f kbit/s), still %d frames %.1f KB a frame (%.0f kbit/s); overall %.0f kbit/s\n",
+                                 visit.slowSeconds,span,visit.fastFrames,visit.fastFrames?visit.fastBytes/1024.0/visit.fastFrames:0.0,moving>0?visit.fastBytes*8/1000.0/moving:0.0,
+                                 visit.slowFrames,visit.slowFrames?visit.slowBytes/1024.0/visit.slowFrames:0.0,visit.slowSeconds>0?visit.slowBytes*8/1000.0/visit.slowSeconds:0.0,
+                                 span>0?(visit.fastBytes+visit.slowBytes)*8/1000.0/span:0.0);
+                        std::vector<double> m=visit.motions;
+                        std::sort(m.begin(),m.end());
+                        auto at=[&](double f){return m.empty()?0.0:m[std::min(m.size()-1,static_cast<size_t>(f*(m.size()-1)))];};
+                        fwprintf(info,L"visit motion per tick: 10%% %.2f, 25%% %.2f, 50%% %.2f, 75%% %.2f, 90%% %.2f, 99%% %.2f\n",at(0.1),at(0.25),at(0.5),at(0.75),at(0.9),at(0.99));
+                    }
                     fwprintf(info,L"visit floor: ours half %.2f m, theirs half %.2f m, shared half %.2f m; walked back %d times\n",
                              (WorkAreaOfWindow(m).right-WorkAreaOfWindow(m).left)*0.5/(m.pixelsPerUnit/0.08),visit.last.floorHalf,visit.floorHalf,visit.walkedBack);
                     fwprintf(info,L"visit theirs here: %d steps, largest %.0f px, %d turned back; ours: %d pictures without their marks\n",
@@ -9367,6 +9538,9 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
                     for(const double g:visit.gaps)gapsMs.push_back(g*1000);
                     fwprintf(info,L"visit theirs here, body: %d turned back; steps px %s; ms between pictures %s\n",visit.bodyBack,
                              spread(visit.bodySteps).c_str(),spread(gapsMs).c_str());
+                    fwprintf(info,L"visit fit: ours %d of %d frames moved off the feet point, %d cut out, %d shrunk to fit (least %.2f), widest %d px; theirs %.1f-%.1f px/m\n",
+                             visit.movedFrames,visit.fitFrames,visit.cutFrames,visit.fitShrunk,visit.fitLeast,visit.widest,visit.ppmLeast,visit.ppmMost);
+                    fwprintf(info,L"visit theirs here, walking jitter px (%zu): %s\n",visit.jitter.size(),spread(visit.jitter).c_str());
                 }
                 for(const auto& [key,label]:MascotModel::IdleGestureChoices())
                     if(key.rfind(L"clip:",0)==0)fwprintf(info,L"%s = %s\n",key.c_str(),label.c_str());

@@ -33,6 +33,9 @@ namespace MikuMikuDesktopPerch::Visit
 
     // Shrinks a picture so it is at most maxHeight pixels high (its marks and scale with it).
     void Shrink(Picture& p,int maxHeight);
+    // By exactly this factor (under 1): the same factor every frame gives the same pixels for
+    // the same pose (a factor following the window's height made the outline shimmer).
+    void ShrinkBy(Picture& p,double factor);
 
     enum class Status {Off,Listening,Connecting,Connected,Closed};
 
@@ -109,12 +112,16 @@ namespace MikuMikuDesktopPerch::Visit
     {
     public:
         ~Shown();
-        // scale: this screen's pixels a metre over the picture's.
-        void Show(const Picture& picture,POINT feet,float scale);
+        // scale: this screen's pixels a metre over the picture's. feet: where its feet go, to
+        // the sub-pixel (the picture is resampled there, not snapped to whole pixels).
+        void Show(const Picture& picture,double feetX,double feetY,float scale);
         void Hide();
         bool Visible() const {return visible;}
         HWND Handle() const {return window;}
         RECT Rect() const {return rect;}       // where it was last drawn (screen)
+        double Left() const {return left;}     // where the picture's left edge fell, to the sub-pixel
+        double Seconds() const {return seconds;}   // spent in Show so far (diagnostics)
+        int Shows() const {return shows;}
         POINT Head() const {return head;}      // above her head, screen
         void KeepOnTop();
 
@@ -122,6 +129,8 @@ namespace MikuMikuDesktopPerch::Visit
         HWND window=nullptr;
         bool visible=false;
         RECT rect{};
+        double left=0,seconds=0;
+        int shows=0;
         POINT head{};
         HBITMAP bitmap=nullptr;
         HDC memory=nullptr;

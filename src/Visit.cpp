@@ -18,7 +18,7 @@ namespace MikuMikuDesktopPerch::Visit
     {
         // Each message: its length (u32, what follows), its kind (u8), then its contents.
         enum Kind:std::uint8_t {Hello=1,PictureKind=2,Chat=3,Video=4,KeyPlease=5};
-        constexpr char Magic[6]={'M','M','D','P','V','3'};   // "V" and the protocol's version
+        constexpr char Magic[6]={'M','M','D','P','V','4'};   // "V" and the protocol's version
         constexpr size_t Largest=32u<<20;   // a message longer than this ends the visit
 
         void Put(std::vector<std::uint8_t>& out,const void* data,size_t size)
@@ -148,36 +148,107 @@ namespace MikuMikuDesktopPerch::Visit
     void Shrink(Picture& p,int maxHeight)
     {
         if(p.height<=maxHeight||maxHeight<=0)return;
-        const double s=static_cast<double>(p.height)/maxHeight;   // source pixels per new one
-        const int w=std::max(1,static_cast<int>(std::lround(p.width/s))),h=maxHeight;
-        std::vector<std::uint8_t> out(static_cast<size_t>(w)*h*4);
-        std::vector<float> sum(static_cast<size_t>(w)*4);
-        for(int y=0;y<h;++y)
+        ShrinkBy(p,static_cast<double>(maxHeight)/p.height);
+    }
+
+    namespace
+    {
+        // Where something is drawn (alpha above 0): x0..x1, y0..y1; false when nothing is.
+        bool DrawnBounds(const std::vector<std::uint8_t>& pixels,int width,int height,int& x0,int& y0,int& x1,int& y1)
         {
-            std::fill(sum.begin(),sum.end(),0.0f);
-            const double y0=y*s,y1=std::min<double>((y+1)*s,p.height);
-            float weightY=0;
-            for(int sy=static_cast<int>(y0);sy<y1;++sy)
+            x0=width;y0=height;x1=-1;y1=-1;
+            for(int y=0;y<height;++y)
             {
-                const float wy=static_cast<float>(std::min<double>(sy+1,y1)-std::max<double>(sy,y0));
-                if(wy<=0)continue;
-                weightY+=wy;
-                const std::uint8_t* row=p.pixels.data()+static_cast<size_t>(sy)*p.width*4;
-                for(int x=0;x<w;++x)
+                const std::uint8_t* row=pixels.data()+static_cast<size_t>(y)*width*4;
+                int first=-1,last=-1;
+                for(int x=0;x<width;++x)if(row[x*4+3]){first=x;break;}
+                if(first<0)continue;
+                for(int x=width-1;x>=first;--x)if(row[x*4+3]){last=x;break;}
+                x0=std::min(x0,first);x1=std::max(x1,last);
+                if(y0>y)y0=y;
+                y1=y;
+            }
+            return x1>=0;
+        }
+
+        // A box filter's taps: for each new pixel, the old ones it covers and how much of each.
+        struct Taps {std::vector<int> first,count;std::vector<float> weight;int most=0;};
+        Taps BoxTaps(int from,int to,int size,double s)
+        {
+            Taps t;
+            for(int i=from;i<=to;++i)
+            {
+                const double a=i*s,b=std::min<double>((i+1)*s,size);
+                const int f=static_cast<int>(a);
+                int n=0;
+                for(int k=f;k<b;++k)
                 {
-                    const double x0=x*s,x1=std::min<double>((x+1)*s,p.width);
-                    for(int sx=static_cast<int>(x0);sx<x1;++sx)
+                    const double w=std::min<double>(k+1,b)-std::max<double>(k,a);
+                    if(w<=0)continue;
+                    t.weight.push_back(static_cast<float>(w));
+                    ++n;
+                }
+                t.first.push_back(f);
+                t.count.push_back(n);
+                t.most=std::max(t.most,n);
+            }
+            return t;
+        }
+    }
+
+    void ShrinkBy(Picture& p,double factor)
+    {
+        if(!(factor>0&&factor<1)||p.width<=0||p.height<=0)return;
+        const double s=1/factor;   // source pixels per new one
+        const int w=std::max(1,static_cast<int>(std::ceil(p.width*factor))),h=std::max(1,static_cast<int>(std::ceil(p.height*factor)));
+        std::vector<std::uint8_t> out(static_cast<size_t>(w)*h*4,0);
+        int sx0,sy0,sx1,sy1;
+        if(DrawnBounds(p.pixels,p.width,p.height,sx0,sy0,sx1,sy1))
+        {
+            // Only the new pixels over the drawn part, across then down.
+            const int x0=static_cast<int>(sx0*factor),x1=std::min(w-1,static_cast<int>(sx1*factor)+1);
+            const int y0=static_cast<int>(sy0*factor),y1=std::min(h-1,static_cast<int>(sy1*factor)+1);
+            const Taps across=BoxTaps(x0,x1,p.width,s),down=BoxTaps(y0,y1,p.height,s);
+            const int cols=x1-x0+1;
+            const int rowFirst=down.first.front(),rowLast=std::min(p.height-1,down.first.back()+down.count.back());
+            std::vector<float> rows(static_cast<size_t>(rowLast-rowFirst+1)*cols*4,0.0f);
+            for(int sy=std::max(rowFirst,sy0);sy<=std::min(rowLast,sy1);++sy)
+            {
+                const std::uint8_t* row=p.pixels.data()+static_cast<size_t>(sy)*p.width*4;
+                float* to=rows.data()+static_cast<size_t>(sy-rowFirst)*cols*4;
+                size_t at=0;
+                for(int c=0;c<cols;++c)
+                {
+                    float acc[4]{};
+                    for(int k=0;k<across.count[c];++k,++at)
                     {
-                        const float wx=static_cast<float>(std::min<double>(sx+1,x1)-std::max<double>(sx,x0))*wy;
-                        if(wx<=0||row[sx*4+3]==0)continue;
-                        for(int c=0;c<4;++c)sum[x*4+c]+=row[sx*4+c]*wx;
+                        const std::uint8_t* q=row+static_cast<size_t>(across.first[c]+k)*4;
+                        if(!q[3])continue;
+                        const float wgt=across.weight[at];
+                        acc[0]+=q[0]*wgt;acc[1]+=q[1]*wgt;acc[2]+=q[2]*wgt;acc[3]+=q[3]*wgt;
                     }
+                    std::memcpy(to+c*4,acc,sizeof(acc));
                 }
             }
-            const float area=static_cast<float>(s)*std::max(weightY,1e-6f);
-            for(int x=0;x<w*4;++x)out[static_cast<size_t>(y)*w*4+x]=static_cast<std::uint8_t>(std::clamp(sum[x]/area+0.5f,0.0f,255.0f));
+            // The full box's area: a box cut off by the picture's edge has nothing (transparent) beyond it.
+            const float inverseArea=static_cast<float>(1/(s*s));
+            size_t at=0;
+            for(int r=0;r<=y1-y0;++r)
+            {
+                std::uint8_t* to=out.data()+(static_cast<size_t>(y0+r)*w+x0)*4;
+                std::vector<float> acc(static_cast<size_t>(cols)*4,0.0f);
+                for(int k=0;k<down.count[r];++k,++at)
+                {
+                    const int sy=down.first[r]+k;
+                    if(sy<sy0||sy>sy1)continue;
+                    const float wgt=down.weight[at];
+                    const float* from=rows.data()+static_cast<size_t>(sy-rowFirst)*cols*4;
+                    for(int i=0;i<cols*4;++i)acc[i]+=from[i]*wgt;
+                }
+                for(int i=0;i<cols*4;++i)to[i]=static_cast<std::uint8_t>(std::min(acc[i]*inverseArea+0.5f,255.0f));
+            }
         }
-        const float k=static_cast<float>(1/s);
+        const float k=static_cast<float>(factor);
         p.pixels.swap(out);
         p.width=w;p.height=h;
         p.feetX*=k;p.feetY*=k;p.headX*=k;p.headY*=k;p.pixelsPerMetre*=k;
@@ -594,9 +665,13 @@ namespace MikuMikuDesktopPerch::Visit
         if(bitmap)DeleteObject(bitmap);
     }
 
-    void Shown::Show(const Picture& p,POINT feet,float scale)
+    void Shown::Show(const Picture& p,double feetX,double feetY,float scale)
     {
         if(p.width<=0||p.height<=0||!(scale>0))return;
+        LARGE_INTEGER t0{},t1{},hz{};
+        QueryPerformanceCounter(&t0);
+        struct Timed {LARGE_INTEGER& t0;double& seconds;int& shows;~Timed(){LARGE_INTEGER t1{},hz{};QueryPerformanceCounter(&t1);QueryPerformanceFrequency(&hz);seconds+=static_cast<double>(t1.QuadPart-t0.QuadPart)/hz.QuadPart;++shows;}} timed{t0,seconds,shows};
+        (void)t1;(void)hz;
         if(!window)
         {
             static bool registered=false;
@@ -613,7 +688,18 @@ namespace MikuMikuDesktopPerch::Visit
                                    0,0,1,1,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
             if(!window)return;
         }
-        const int w=std::max(1,static_cast<int>(std::lround(p.width*scale))),h=std::max(1,static_cast<int>(std::lround(p.height*scale)));
+        // Only the part drawn on is scaled and shown (the frame is mostly empty).
+        int dx0,dy0,dx1,dy1;
+        if(!DrawnBounds(p.pixels,p.width,p.height,dx0,dy0,dx1,dy1)){Hide();return;}
+        dx0=std::max(0,dx0-1);dy0=std::max(0,dy0-1);dx1=std::min(p.width-1,dx1+1);dy1=std::min(p.height-1,dy1+1);
+        // That part's corner on the screen, split into whole pixels and the rest, which goes
+        // into the resampling.
+        const double originX=feetX-p.feetX*scale,originY=feetY-p.feetY*scale;
+        const double partX=originX+dx0*scale,partY=originY+dy0*scale;
+        const LONG cornerX=static_cast<LONG>(std::floor(partX)),cornerY=static_cast<LONG>(std::floor(partY));
+        const float shiftX=static_cast<float>(partX-cornerX),shiftY=static_cast<float>(partY-cornerY);
+        const int pw=dx1-dx0+1,ph=dy1-dy0+1;
+        const int w=std::max(1,static_cast<int>(std::ceil(pw*scale+shiftX))),h=std::max(1,static_cast<int>(std::ceil(ph*scale+shiftY)));
         if(w>bitmapWidth||h>bitmapHeight||!bitmap)
         {
             if(memory)DeleteDC(memory);
@@ -628,33 +714,38 @@ namespace MikuMikuDesktopPerch::Visit
             if(!bitmap||!memory)return;
             SelectObject(memory,bitmap);
         }
-        // Bilinear, premultiplied, into the top left w x h of the bitmap.
+        // Bilinear, premultiplied, in 8-bit fractions: where each column samples, worked out once.
         auto* dst=static_cast<std::uint8_t*>(bits);
         const float inv=1/scale;
+        std::vector<int> col0(w),col1(w),colF(w);
+        for(int x=0;x<w;++x)
+        {
+            const float sx=std::clamp((x+0.5f-shiftX)*inv-0.5f,0.0f,static_cast<float>(pw-1));
+            const int c0=static_cast<int>(sx);
+            col0[x]=(dx0+c0)*4;col1[x]=(dx0+std::min(c0+1,pw-1))*4;colF[x]=static_cast<int>((sx-c0)*256);
+        }
         for(int y=0;y<h;++y)
         {
-            const float sy=std::clamp((y+0.5f)*inv-0.5f,0.0f,static_cast<float>(p.height-1));
-            const int y0=static_cast<int>(sy),y1=std::min(y0+1,p.height-1);
-            const float fy=sy-y0;
-            const std::uint8_t* r0=p.pixels.data()+static_cast<size_t>(y0)*p.width*4;
-            const std::uint8_t* r1=p.pixels.data()+static_cast<size_t>(y1)*p.width*4;
+            const float sy=std::clamp((y+0.5f-shiftY)*inv-0.5f,0.0f,static_cast<float>(ph-1));
+            const int r=static_cast<int>(sy),fy=static_cast<int>((sy-r)*256);
+            const std::uint8_t* r0=p.pixels.data()+static_cast<size_t>(dy0+r)*p.width*4;
+            const std::uint8_t* r1=p.pixels.data()+static_cast<size_t>(dy0+std::min(r+1,ph-1))*p.width*4;
             std::uint8_t* out=dst+static_cast<size_t>(y)*bitmapWidth*4;
             for(int x=0;x<w;++x)
             {
-                const float sx=std::clamp((x+0.5f)*inv-0.5f,0.0f,static_cast<float>(p.width-1));
-                const int x0=static_cast<int>(sx),x1=std::min(x0+1,p.width-1);
-                const float fx=sx-x0;
+                const std::uint8_t *a0=r0+col0[x],*a1=r0+col1[x],*b0=r1+col0[x],*b1=r1+col1[x];
+                if(!(a0[3]|a1[3]|b0[3]|b1[3])){std::memset(out+x*4,0,4);continue;}
+                const int fx=colF[x];
                 for(int c=0;c<4;++c)
                 {
-                    const float top=r0[x0*4+c]+(r0[x1*4+c]-r0[x0*4+c])*fx;
-                    const float bottom=r1[x0*4+c]+(r1[x1*4+c]-r1[x0*4+c])*fx;
-                    out[x*4+c]=static_cast<std::uint8_t>(top+(bottom-top)*fy+0.5f);
+                    const int top=a0[c]*256+(a1[c]-a0[c])*fx,bottom=b0[c]*256+(b1[c]-b0[c])*fx;
+                    out[x*4+c]=static_cast<std::uint8_t>((top*256+(bottom-top)*fy+32768)>>16);
                 }
             }
         }
-        rect={feet.x-static_cast<LONG>(std::lround(p.feetX*scale)),feet.y-static_cast<LONG>(std::lround(p.feetY*scale)),0,0};
-        rect.right=rect.left+w;rect.bottom=rect.top+h;
-        head={rect.left+static_cast<LONG>(std::lround(p.headX*scale)),rect.top+static_cast<LONG>(std::lround(p.headY*scale))};
+        rect={cornerX,cornerY,cornerX+w,cornerY+h};
+        left=originX;
+        head={static_cast<LONG>(std::lround(originX+p.headX*scale)),static_cast<LONG>(std::lround(originY+p.headY*scale))};
         POINT from{0,0},to{rect.left,rect.top};
         SIZE size{w,h};
         BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
