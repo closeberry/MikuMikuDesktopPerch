@@ -46,6 +46,17 @@ namespace MikuMikuDesktopPerch
         // Her lines (by scene, res/othello/lines.txt) asked for in her own words, one scene at a
         // time: sends ask to the LLM, the answer coming back through OthelloLines.
         std::function<bool(const std::wstring& ask)> prefetch;
+        // Playing someone else over the visit link instead of her (Visit.hpp): "her" moves are
+        // theirs (OthelloRemoteMove), ours go out through sendMove. No lines, no easing, no model.
+        struct Remote
+        {
+            bool on=false;
+            int black=-1;                               // who lays first in the first game (You, Her)
+            bool autoplay=false;                        // diagnostics: our moves and "again" by themselves
+            std::function<void(int square)> sendMove;   // ours, squares numbered from our side
+            std::function<void()> sendAgain;            // ready for the next game
+            std::function<void(int winner)> onResult;   // a game played to its end: You, Her, or -1 a tie
+        } remote;
     };
 
     // Opens it (or brings it forward when open). onEnd: once, when the window closes.
@@ -61,6 +72,14 @@ namespace MikuMikuDesktopPerch
     void OthelloLines(const std::wstring& answer);
     // Her line asked for through OthelloOpponent::talk, as it grows; done: it is all there.
     void OthelloHeard(const std::wstring& line,bool done);
+
+    // Playing someone else (OthelloOpponent::remote): their move (a square numbered from our
+    // side), their "again", and their leaving (why, said on the board).
+    void OthelloRemoteMove(int square);
+    void OthelloRemoteAgain();
+    void OthelloRemoteGone(const std::wstring& why);
+    // Games played with someone else since the window opened: "you-her" disc counts, one each.
+    std::wstring OthelloRemoteResults();
 
     // Every frame while open: her model, as it is posed now, drawn at the table (she sits), and
     // the discs on their way.

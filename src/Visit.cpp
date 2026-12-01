@@ -17,8 +17,8 @@ namespace MikuMikuDesktopPerch::Visit
     namespace
     {
         // Each message: its length (u32, what follows), its kind (u8), then its contents.
-        enum Kind:std::uint8_t {Hello=1,PictureKind=2,Chat=3,Video=4,KeyPlease=5};
-        constexpr char Magic[6]={'M','M','D','P','V','4'};   // "V" and the protocol's version
+        enum Kind:std::uint8_t {Hello=1,PictureKind=2,Chat=3,Video=4,KeyPlease=5,Game=6};
+        constexpr char Magic[6]={'M','M','D','P','V','5'};   // "V" and the protocol's version
         constexpr size_t Largest=32u<<20;   // a message longer than this ends the visit
 
         void Put(std::vector<std::uint8_t>& out,const void* data,size_t size)
@@ -367,6 +367,7 @@ namespace MikuMikuDesktopPerch::Visit
         pendingVideo.clear();
         pendingVideoBytes=0;
         receivedVideo.clear();
+        receivedGame.clear();
         peerVideo=false;
         keyAsked=false;
         received.reset();
@@ -424,6 +425,21 @@ namespace MikuMikuDesktopPerch::Visit
         std::lock_guard guard(lock);
         std::vector<Coded> out;
         out.swap(receivedVideo);
+        return out;
+    }
+
+    void Link::SendGame(const std::vector<std::uint8_t>& body)
+    {
+        if(status!=Status::Connected||body.empty())return;
+        std::lock_guard guard(lock);
+        pendingOther.push_back(Message(Game,body));
+    }
+
+    std::vector<std::vector<std::uint8_t>> Link::TakeGame()
+    {
+        std::lock_guard guard(lock);
+        std::vector<std::vector<std::uint8_t>> out;
+        out.swap(receivedGame);
         return out;
     }
 
@@ -514,6 +530,13 @@ namespace MikuMikuDesktopPerch::Visit
         case KeyPlease:
             keyAsked=true;
             return true;
+        case Game:
+        {
+            if(!size)return true;
+            std::lock_guard guard(lock);
+            receivedGame.emplace_back(data,data+size);
+            return true;
+        }
         case Chat:
         {
             std::lock_guard guard(lock);

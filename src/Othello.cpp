@@ -282,6 +282,13 @@ namespace MikuMikuDesktopPerch::Othello
         return planned;
     }
 
+    bool Table::PlayHers(int square)
+    {
+        if(phase!=Phase::HerTurn||square<0||square>=Squares||!(MovesOf(discs[Her],discs[You])>>square&1))return false;
+        Lay(Her,square);
+        return true;
+    }
+
     void Table::Step()
     {
         if(phase!=Phase::HerTurn)return;

@@ -78,6 +78,10 @@ namespace MikuMikuDesktopPerch::Visit
         void AskForKey();                             // the stream could not be read: start a new run
         bool TakeKeyRequest(){return keyAsked.exchange(false);}
 
+        // Games played together (main.cpp says what the bytes mean), in order.
+        void SendGame(const std::vector<std::uint8_t>& body);
+        std::vector<std::vector<std::uint8_t>> TakeGame();
+
         struct Counts {std::uint64_t sentBytes=0,receivedBytes=0,videoBytes=0;std::uint32_t sentPictures=0,receivedPictures=0,droppedPictures=0,sentVideo=0,receivedVideo=0,keysAsked=0;};
         Counts Totals() const;
 
@@ -100,6 +104,7 @@ namespace MikuMikuDesktopPerch::Visit
         std::deque<std::vector<std::uint8_t>> pendingVideo;   // coded frames, in order
         size_t pendingVideoBytes=0;
         std::vector<Coded> receivedVideo;
+        std::vector<std::vector<std::uint8_t>> receivedGame;
         std::atomic<bool> ownVideo{false},peerVideo{false},keyAsked{false};
         std::optional<Picture> received;
         std::vector<std::wstring> chats;

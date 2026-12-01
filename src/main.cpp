@@ -103,7 +103,7 @@ namespace
                       IdOpenClickMotion,IdCloseClickMotion,IdWindowMode,IdStayPut,IdWalkLeft,IdWalkRight,IdSettings,IdExit,IdTalk,
                       IdOpenWalkMotion,IdOpenRunMotion,IdCloseGaitMotion,IdOpenFaceMotion,IdCloseFaceMotion,IdAddCharacter,IdRemoveCharacter,IdPlanner,IdCancelTimers,IdFocus,
                       IdOpenWindowMotion,IdAddWindowMotion,IdCloseWindowMotion,IdResetPose,IdResetPoseAll,IdAlbumShot,IdOpenAlbum,IdDungeon,IdMahjong,IdAirHockey,IdTableTennis,IdBowling,IdRuins,IdHanafuda,IdOthello,IdGomoku,IdShogi,IdHexWar,IdBlackjack,IdOldMaid,IdPoker,IdGinRummy,IdPageOne,IdBlockTower,IdChess,IdSolitaire,IdForts,IdGolf,IdGolf3,IdGolf3Random,IdGolf6,
-                      IdVisitListen,IdVisitJoin,IdVisitLeave,IdVisitWave,IdVisitNod,IdVisitClap,IdVisitPeace,IdVisitSurprised,IdVisitThumbsUp};
+                      IdVisitListen,IdVisitJoin,IdVisitLeave,IdVisitWave,IdVisitNod,IdVisitClap,IdVisitPeace,IdVisitSurprised,IdVisitThumbsUp,IdVisitOthello};
     constexpr UINT IdTimerMinutes=300;      // + minutes: the menu's quick timers
     constexpr UINT IdTreasure=600;          // + the treasure's place in Dungeon::TreasureBook: look at it
     constexpr double LookIdleSeconds=8.0;   // stop following a cursor that has not moved for this long
@@ -429,6 +429,14 @@ namespace
         Visit::Status told=Visit::Status::Off; // the state last told
         int linesSent=0,linesHeard=0;
         float shift=0;                         // --visit ... shift <m>: hers shown this far over (tests on one computer)
+        // Games together (the board only; the two watch from the desktop): an invitation of
+        // ours waiting for its answer, one of theirs being answered (the box under ours).
+        bool invited=false,inviterBlack=false;
+        ChoiceBox answer;
+        bool answering=false;
+        std::wstring autoGame;                 // --visit ... game othello: invite as soon as connected (tests)
+        bool autoPlay=false;                   // --visit ... auto: accept and play by themselves (tests)
+        bool gameOpen=false;                   // our board for a game with them is open
         bool logging=false;                    // --visit ... log: measure and record each picture (costs time)
         // Ours as measured each frame drawn: a picture comes back from the GPU a frame or two
         // late, and goes out with its own frame's marks (the window moves and resizes meanwhile).
@@ -1882,6 +1890,9 @@ namespace
                 AppendMenuW(visiting,MF_STRING|talking,IdVisitPeace,T(L"ピース",L"Peace"));
                 AppendMenuW(visiting,MF_STRING|talking,IdVisitSurprised,T(L"驚く",L"Surprised"));
                 AppendMenuW(visiting,MF_STRING|talking,IdVisitThumbsUp,T(L"いいね",L"Thumbs up"));
+                AppendMenuW(visiting,MF_SEPARATOR,0,nullptr);
+                AppendMenuW(visiting,MF_STRING|(talking||visit.invited||visit.gameOpen||OthelloWindowOpen()?MF_GRAYED:0),IdVisitOthello,
+                            visit.invited?T(L"リバーシに誘っています…",L"Invited to Reversi..."):T(L"リバーシに誘う",L"Invite to Reversi"));
                 AppendMenuW(visiting,MF_SEPARATOR,0,nullptr);
                 AppendMenuW(visiting,MF_STRING,IdVisitLeave,status==Visit::Status::Connected?T(L"お開きにする",L"Say goodbye"):T(L"やめる",L"Stop"));
             }
@@ -6029,8 +6040,149 @@ namespace
         if(listen)me.bubble.ShowNotice(Fmt(T(L"{0} で待っています。",L"Waiting on {0}."),{visit.link->Where()}));
     }
 
+    // ---- Games together (only Reversi so far) ----------------------------------------------
+    // Messages: what (GameOp), then for an invitation the game and whether the inviter lays
+    // first, for a move the square as the sender numbers it (the other side turns it round).
+    enum GameOp:std::uint8_t {GameInvite=1,GameAccept,GameDecline,GameMove,GameAgain,GameLeave};
+    constexpr std::uint8_t GameOthello=1;
+
+    void SendGame(std::initializer_list<std::uint8_t> bytes)
+    {
+        if(visit.link)visit.link->SendGame(std::vector<std::uint8_t>(bytes));
+    }
+
+    // Anything that keeps the board from opening: another game's window, or ours away.
+    bool GameBusy()
+    {
+        if(TableTennisWindowOpen()||BowlingWindowOpen()||MahjongWindowOpen()||HanafudaWindowOpen()||OthelloWindowOpen()||GomokuWindowOpen()||ShogiWindowOpen()||HexWarWindowOpen()||
+           BlackjackWindowOpen()||OldMaidWindowOpen()||PokerWindowOpen()||GinRummyWindowOpen()||BlockTowerWindowOpen()||PageOneWindowOpen()||ChessWindowOpen()||
+           SolitaireWindowOpen()||DungeonWindowOpen()||AirHockeyWindowOpen()||FortsWindowOpen()||RuinsWindowOpen()||GolfWindowOpen())return true;
+        for(const auto& m:app.mascots)if(InGame(*m))return true;
+        return false;
+    }
+
+    // Her face cut from her latest picture (round her head), for the board's name plate.
+    void VisitorFace(std::vector<std::uint8_t>& face,int& size)
+    {
+        const Visit::Picture& p=visit.last;
+        face.clear();size=0;
+        if(p.width<=0||p.pixels.empty())return;
+        const double side=0.32*p.pixelsPerMetre,cx=p.headX,cy=p.headY+0.14*p.pixelsPerMetre;
+        constexpr int Size=128;
+        face.assign(static_cast<size_t>(Size)*Size*4,0);
+        for(int y=0;y<Size;++y)
+            for(int x=0;x<Size;++x)
+            {
+                const int sx=static_cast<int>(cx-side/2+(x+0.5)*side/Size),sy=static_cast<int>(cy-side/2+(y+0.5)*side/Size);
+                if(sx<0||sy<0||sx>=p.width||sy>=p.height)continue;
+                std::memcpy(&face[(static_cast<size_t>(y)*Size+x)*4],&p.pixels[(static_cast<size_t>(sy)*p.width+sx)*4],4);
+            }
+        size=Size;
+    }
+
+    // Our board for a game with them: Reversi in 2D, "her" being them. black: who lays first.
+    void OpenTogetherOthello(int black)
+    {
+        if(app.mascots.empty()||!visit.link)return;
+        Mascot& me=*app.mascots.front();
+        OthelloOpponent them;
+        them.name=visit.link->PeerName().empty()?T(L"相手",L"The other"):visit.link->PeerName();
+        VisitorFace(them.face,them.faceSize);
+        them.remote.on=true;
+        them.remote.black=black;
+        them.remote.autoplay=visit.autoPlay;
+        // Their side of the board is ours turned round: square s there is 63-s here.
+        them.remote.sendMove=[](int square){SendGame({GameMove,static_cast<std::uint8_t>(63-square)});};
+        them.remote.sendAgain=[]{SendGame({GameAgain});};
+        them.remote.onResult=[](int winner){
+            if(app.mascots.empty())return;
+            Mascot& m=*app.mascots.front();
+            const wchar_t* how=winner==Othello::You?L"thumbsup":winner==Othello::Her?L"oops":L"nod";
+            if(!m.model.Emote(how))m.model.EmoteSeated(how,2.5);
+            Trace(L"%.1f visit: Reversi over (%s)",app.clock,winner==Othello::You?L"won":winner==Othello::Her?L"lost":L"tie");
+        };
+        visit.gameOpen=true;
+        Trace(L"%.1f visit: Reversi with %s, %s first",app.clock,them.name.c_str(),black==Othello::You?L"we lay":L"they lay");
+        ShowOthelloWindow(me.hwnd,them,[]{
+            visit.gameOpen=false;
+            SendGame({GameLeave});
+            Trace(L"%.1f visit: left the Reversi board",app.clock);
+        });
+    }
+
+    void InviteToOthello()
+    {
+        if(!visit.link||visit.link->State()!=Visit::Status::Connected||visit.invited||visit.gameOpen||GameBusy())return;
+        std::random_device device;
+        visit.inviterBlack=device()%2==0;
+        visit.invited=true;
+        SendGame({GameInvite,GameOthello,static_cast<std::uint8_t>(visit.inviterBlack?1:0)});
+        if(!app.mascots.empty())app.mascots.front()->bubble.ShowNotice(Fmt(T(L"{0}をリバーシに誘いました。",L"Invited {0} to Reversi."),{visit.link->PeerName()}));
+        Trace(L"%.1f visit: invited to Reversi",app.clock);
+    }
+
+    // Their game messages, in order.
+    void UpdateGames()
+    {
+        if(!visit.link||app.mascots.empty())return;
+        Mascot& me=*app.mascots.front();
+        for(const auto& m:visit.link->TakeGame())
+        {
+            const std::wstring peer=visit.link->PeerName();
+            switch(m[0])
+            {
+            case GameInvite:
+            {
+                if(m.size()<3||m[1]!=GameOthello||visit.gameOpen||visit.answering||GameBusy()){SendGame({GameDecline});break;}
+                const int black=m[2]?Othello::Her:Othello::You;   // the inviter is "her" here
+                if(visit.autoPlay){SendGame({GameAccept,GameOthello});OpenTogetherOthello(black);break;}
+                visit.answering=true;
+                me.bubble.ShowNotice(Fmt(T(L"{0}からリバーシのお誘いです。",L"{0} invites you to Reversi."),{peer}));
+                const RECT r=FrameRect(me);
+                const POINT ground=GroundPointOnScreen(me);
+                visit.answer.Open(me.hwnd,{(r.left+r.right)/2,ground.y-static_cast<LONG>(ModelHeightPixels(me)*0.12)},T(L"受ける",L"Accept"),T(L"断る",L"Decline"),[black](bool yes){
+                    visit.answering=false;
+                    if(!yes||GameBusy()){SendGame({GameDecline});return;}
+                    SendGame({GameAccept,GameOthello});
+                    OpenTogetherOthello(black);
+                });
+                break;
+            }
+            case GameAccept:
+                if(!visit.invited)break;
+                visit.invited=false;
+                if(GameBusy()){SendGame({GameLeave});break;}
+                OpenTogetherOthello(visit.inviterBlack?Othello::You:Othello::Her);
+                break;
+            case GameDecline:
+                if(!visit.invited)break;
+                visit.invited=false;
+                me.bubble.ShowNotice(Fmt(T(L"{0}は今は遊べないそうです。",L"{0} can't play now."),{peer}));
+                break;
+            case GameMove:
+                if(m.size()>=2&&m[1]<64)OthelloRemoteMove(63-m[1]);
+                break;
+            case GameAgain:
+                OthelloRemoteAgain();
+                break;
+            case GameLeave:
+                OthelloRemoteGone(Fmt(T(L"{0}が席を立ちました。",L"{0} has left the board."),{peer}));
+                break;
+            }
+        }
+        if(visit.autoGame==L"othello"&&visit.link->State()==Visit::Status::Connected&&!visit.invited&&!visit.gameOpen&&app.clock>4)
+        {
+            visit.autoGame.clear();
+            InviteToOthello();
+        }
+    }
+
     void EndVisit()
     {
+        if(visit.answer.IsOpen())visit.answer.Close();
+        visit.answering=false;
+        visit.invited=false;
+        OthelloRemoteGone(T(L"訪問が終わりました。",L"The visit has ended."));
         if(visit.link)visit.link->Close();
         visit.link.reset();
         visit.shown.Hide();
@@ -6131,6 +6283,10 @@ namespace
             }
             if(status==Visit::Status::Closed)
             {
+                if(visit.answer.IsOpen())visit.answer.Close();
+                visit.answering=false;
+                visit.invited=false;
+                OthelloRemoteGone(T(L"接続が切れました。",L"The connection was lost."));
                 const std::wstring problem=link.Problem();
                 Trace(L"%.1f visit: closed (%s)",app.clock,problem.c_str());
                 if(!InGame(me))me.bubble.ShowNotice(problem.empty()?T(L"訪問が終わりました。",L"The visit ended."):problem);
@@ -6138,6 +6294,7 @@ namespace
         }
         const bool connected=status==Visit::Status::Connected;
         const bool home=!InGame(me);
+        UpdateGames();
 
         LARGE_INTEGER stageStart{},stageHz{};
         QueryPerformanceFrequency(&stageHz);
@@ -6489,6 +6646,9 @@ namespace
         }
         case IdVisitLeave:
             EndVisit();
+            break;
+        case IdVisitOthello:
+            InviteToOthello();
             break;
         case IdVisitWave:case IdVisitNod:case IdVisitClap:case IdVisitPeace:case IdVisitSurprised:case IdVisitThumbsUp:
         {
@@ -7923,6 +8083,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
                 if(i+2<argc&&std::wstring(argv[i+1])==L"shift"){visit.shift=static_cast<float>(_wtof(argv[i+2]));i+=2;}
                 if(i+1<argc&&std::wstring(argv[i+1])==L"latemarks"){visit.lateMarks=true;++i;}
                 if(i+1<argc&&std::wstring(argv[i+1])==L"log"){visit.logging=true;++i;}
+                if(i+2<argc&&std::wstring(argv[i+1])==L"game"){visit.autoGame=argv[i+2];i+=2;}
+                if(i+1<argc&&std::wstring(argv[i+1])==L"auto"){visit.autoPlay=true;++i;}
                 if(i+2<argc&&std::wstring(argv[i+1])==L"floor"){visit.floorLimit=static_cast<float>(_wtof(argv[i+2]));i+=2;}
             }
             else if(arg==L"--banter")
@@ -9523,6 +9685,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
                         auto at=[&](double f){return m.empty()?0.0:m[std::min(m.size()-1,static_cast<size_t>(f*(m.size()-1)))];};
                         fwprintf(info,L"visit motion per tick: 10%% %.2f, 25%% %.2f, 50%% %.2f, 75%% %.2f, 90%% %.2f, 99%% %.2f\n",at(0.1),at(0.25),at(0.5),at(0.75),at(0.9),at(0.99));
                     }
+                    fwprintf(info,L"visit games: Reversi results (ours-theirs) %s; board open %d\n",OthelloRemoteResults().c_str(),visit.gameOpen?1:0);
                     fwprintf(info,L"visit floor: ours half %.2f m, theirs half %.2f m, shared half %.2f m; walked back %d times\n",
                              (WorkAreaOfWindow(m).right-WorkAreaOfWindow(m).left)*0.5/(m.pixelsPerUnit/0.08),visit.last.floorHalf,visit.floorHalf,visit.walkedBack);
                     fwprintf(info,L"visit theirs here: %d steps, largest %.0f px, %d turned back; ours: %d pictures without their marks\n",

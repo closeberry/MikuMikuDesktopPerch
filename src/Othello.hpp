@@ -54,6 +54,9 @@ namespace MikuMikuDesktopPerch::Othello
 
         // YourMove: lay your disc on square (one of Legal()).
         void Play(int square);
+        // HerTurn, playing someone else: their disc on square, as they laid it. False when it
+        // cannot be laid there (the two boards have parted).
+        bool PlayHers(int square);
         // HerTurn, before she lays: the square she will lay on, chosen now and kept for her
         // Step, so her hand can go out to it first.
         int HerNext();
