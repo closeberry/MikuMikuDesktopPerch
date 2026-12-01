@@ -428,6 +428,28 @@ namespace
         Visit::Status told=Visit::Status::Off; // the state last told
         int linesSent=0,linesHeard=0;
         float shift=0;                         // --visit ... shift <m>: hers shown this far over (tests on one computer)
+        // Ours as measured each frame drawn: a picture comes back from the GPU a frame or two
+        // late, and goes out with its own frame's marks (the window moves and resizes meanwhile).
+        struct Marks {std::uint64_t frame=0;float feetX=0,feetY=0,headX=0,headY=0,pixelsPerMetre=1,x=0,floorHalf=0;};
+        // The floor both share: half its width, metres from the middle of each screen (the
+        // narrower screen's; 0 until hers is known). Ours keeps to it, walking back onto it.
+        float floorHalf=0;
+        float floorLimit=0;                    // --visit ... floor <m>: our floor taken as at most this half (tests)
+        double backAt=0;
+        int walkedBack=0;
+        std::deque<Marks> marks;
+        int unmatched=0;                       // pictures whose frame's marks were gone
+        bool lateMarks=false;                  // --visit ... latemarks: the newest marks instead (to compare)
+        // Hers on this screen, picture to picture: the largest step, and steps against the way
+        // she was going (a jerk back while walking).
+        double previousFeetX=0,previousStep=0,largestStep=0;
+        int steps=0,backSteps=0;
+        // Her body (the middle of what is drawn) on this screen, picture to picture, and when
+        // each picture was shown: what the eye follows.
+        double bodyX=0,previousBodyStep=0;
+        int bodyBack=0;
+        std::vector<double> bodySteps,gaps;
+        double shownAt=-1;
         static constexpr int MaxHeight=480;    // pictures are sent at most this high
         static constexpr double SendRate=20;   // pictures a second
     } visit;
@@ -708,6 +730,13 @@ namespace
         const double half=ModelFrameOf(m).width*0.5*m.pixelsPerUnit;
         const RECT r=m.surfaceWindow?m.surfaceRect:WorkAreaOfWindow(m);
         left=r.left+half;right=r.right-half;
+        // Visiting: the first character keeps to the floor both screens share (UpdateVisit).
+        if(!m.surfaceWindow&&visit.floorHalf>0&&!app.mascots.empty()&&&m==app.mascots.front().get())
+        {
+            const double middle=(r.left+r.right)*0.5,reach=visit.floorHalf*m.pixelsPerUnit/0.08-half;
+            left=std::max(left,middle-reach);
+            right=std::min(right,middle+reach);
+        }
         if(left>right)left=right=(r.left+r.right)*0.5;
     }
 
@@ -5958,6 +5987,7 @@ namespace
         visit.bubble.Hide();
         visit.turn=0;
         visit.lastAt=-1;
+        visit.floorHalf=0;
         visit.told=Visit::Status::Off;
         for(const auto& m:app.mascots)m->renderer.SetCapture(false);
     }
@@ -5985,36 +6015,64 @@ namespace
         const bool connected=status==Visit::Status::Connected;
         const bool home=!InGame(me);
 
-        // Ours, out.
-        me.renderer.SetCapture(connected&&home&&app.clock>=visit.sendAt-0.02);
-        if(std::vector<std::uint8_t> pixels;connected&&home&&app.clock>=visit.sendAt)
-            if(UINT w=0,h=0;me.renderer.TakeCapture(pixels,w,h)&&w>0&&h>0)
+        // Ours, out. This frame (just drawn) measured first.
+        if(connected&&home)
+        {
+            VisitState::Marks k;
+            k.frame=me.renderer.FramesRendered();
+            const POINT feet=me.renderer.Project(GroundAnchor(me));
+            k.feetX=static_cast<float>(feet.x);k.feetY=static_cast<float>(feet.y);
+            k.headX=k.feetX;k.headY=0;
+            if(std::array<float,3> head{};me.model.HeadPosition(head))
             {
-                visit.sendAt=std::max(visit.sendAt+1.0/visit.SendRate,app.clock);
-                Visit::Picture p;
-                p.pixels=std::move(pixels);
-                p.width=static_cast<int>(w);p.height=static_cast<int>(h);
-                const POINT feet=me.renderer.Project(GroundAnchor(me));
-                p.feetX=static_cast<float>(feet.x);p.feetY=static_cast<float>(feet.y);
-                p.headX=p.feetX;p.headY=0;
-                if(std::array<float,3> head{};me.model.HeadPosition(head))
-                {
-                    const POINT at=me.renderer.Project(head);
-                    p.headX=static_cast<float>(at.x);
-                    p.headY=static_cast<float>(at.y-ModelHeightPixels(me)*0.13);
-                }
-                p.pixelsPerMetre=me.pixelsPerUnit/0.08f;   // 1 MMD unit = 8 cm
-                const RECT work=WorkAreaOfWindow(me);
-                p.x=static_cast<float>((me.windowX+feet.x-work.left)/p.pixelsPerMetre);
-                p.number=++visit.number;
-                Visit::Shrink(p,visit.MaxHeight);
-                link.SendPicture(p);
+                const POINT at=me.renderer.Project(head);
+                k.headX=static_cast<float>(at.x);
+                k.headY=static_cast<float>(at.y-ModelHeightPixels(me)*0.13);
             }
+            k.pixelsPerMetre=me.pixelsPerUnit/0.08f;   // 1 MMD unit = 8 cm
+            // The frame is drawn at windowX rounded, shifted by the fraction (PlaceFrame).
+            const RECT floor=WorkAreaOfWindow(me);
+            k.x=static_cast<float>((me.windowX+feet.x-(floor.left+floor.right)*0.5)/k.pixelsPerMetre);
+            k.floorHalf=static_cast<float>((floor.right-floor.left)*0.5/k.pixelsPerMetre);
+            if(visit.floorLimit>0)k.floorHalf=std::min(k.floorHalf,visit.floorLimit);
+            if(visit.marks.empty()||visit.marks.back().frame!=k.frame)visit.marks.push_back(k);
+            while(visit.marks.size()>16)visit.marks.pop_front();
+        }
+        else visit.marks.clear();
+        me.renderer.SetCapture(connected&&home&&app.clock>=visit.sendAt-0.05);
+        if(connected&&home&&app.clock>=visit.sendAt)
+        {
+            std::vector<std::uint8_t> pixels;
+            UINT w=0,h=0;
+            std::uint64_t frame=0;
+            if(me.renderer.TakeCapture(pixels,w,h,frame)&&w>0&&h>0)
+            {
+                auto k=std::find_if(visit.marks.begin(),visit.marks.end(),[frame](const VisitState::Marks& m){return m.frame==frame;});
+                if(visit.lateMarks&&!visit.marks.empty())k=visit.marks.end()-1;   // the way it was: this frame's marks
+                if(k==visit.marks.end())++visit.unmatched;
+                else
+                {
+                    visit.sendAt=std::max(visit.sendAt+1.0/visit.SendRate,app.clock);
+                    Visit::Picture p;
+                    p.pixels=std::move(pixels);
+                    p.width=static_cast<int>(w);p.height=static_cast<int>(h);
+                    p.feetX=k->feetX;p.feetY=k->feetY;p.headX=k->headX;p.headY=k->headY;
+                    p.pixelsPerMetre=k->pixelsPerMetre;p.x=k->x;p.floorHalf=k->floorHalf;
+                    p.number=++visit.number;
+                    Visit::Shrink(p,visit.MaxHeight);
+                    link.SendPicture(p);
+                }
+            }
+        }
 
         // Hers, in.
         if(Visit::Picture p;link.TakePicture(p)){visit.last=std::move(p);visit.lastAt=app.clock;visit.fresh=true;}
         const float mine=me.pixelsPerUnit/0.08f;
         const RECT work=WorkAreaOfWindow(me);
+        const double middle=(work.left+work.right)*0.5;
+        if(connected&&visit.lastAt>=0&&visit.last.floorHalf>0)
+            visit.floorHalf=std::min({static_cast<float>((work.right-work.left)*0.5/mine),visit.last.floorHalf,visit.floorLimit>0?visit.floorLimit:1e9f});
+        else visit.floorHalf=0;
         if(!connected||visit.lastAt<0||app.clock-visit.lastAt>3||app.paused)
         {
             visit.shown.Hide();
@@ -6023,8 +6081,39 @@ namespace
         else if(visit.fresh)
         {
             visit.fresh=false;
-            const POINT feet{work.left+static_cast<LONG>(std::lround((visit.last.x+visit.shift)*mine)),work.bottom};
+            const POINT feet{static_cast<LONG>(std::lround(middle+(visit.last.x+visit.shift)*mine)),work.bottom};
+            if(visit.feetX!=0)
+            {
+                const double step=feet.x-visit.feetX;
+                visit.largestStep=std::max(visit.largestStep,std::abs(step));
+                if(std::abs(step)>=2&&std::abs(visit.previousStep)>=2&&(step>0)!=(visit.previousStep>0))++visit.backSteps;
+                if(std::abs(step)>=2)visit.previousStep=step;
+                ++visit.steps;
+            }
             visit.feetX=feet.x;
+            {
+                // The drawn part's middle, weighted by alpha, on this screen.
+                const Visit::Picture& q=visit.last;
+                double sum=0,weighted=0;
+                for(int y=0;y<q.height;y+=2)
+                    for(int x=0;x<q.width;++x)
+                        if(const int a=q.pixels[(static_cast<size_t>(y)*q.width+x)*4+3]){sum+=a;weighted+=static_cast<double>(a)*x;}
+                if(sum>0)
+                {
+                    const double scale=mine/q.pixelsPerMetre;
+                    const double body=feet.x+(weighted/sum-q.feetX)*scale;
+                    if(visit.shownAt>=0)
+                    {
+                        const double step=body-visit.bodyX;
+                        if(std::abs(step)>=2&&std::abs(visit.previousBodyStep)>=2&&(step>0)!=(visit.previousBodyStep>0))++visit.bodyBack;
+                        if(std::abs(step)>=2)visit.previousBodyStep=step;
+                        visit.bodySteps.push_back(std::abs(step));
+                        visit.gaps.push_back(app.clock-visit.shownAt);
+                    }
+                    visit.bodyX=body;
+                    visit.shownAt=app.clock;
+                }
+            }
             visit.shown.Show(visit.last,feet,mine/visit.last.pixelsPerMetre);
         }
 
@@ -6058,6 +6147,23 @@ namespace
                 turn=DirectX::XMConvertToRadians(visit.feetX>ours?-25.0f:25.0f);
         }
         visit.turn=turn;
+
+        // On the shared floor: off it (dragged there, or there before she came), she walks back.
+        if(visit.floorHalf>0&&me.place==Place::Ground&&!me.surfaceWindow&&me.travel==Travel::None&&home&&
+           me.model.CurrentActivity()==Activity::Idle&&!MotionBusy(me)&&app.clock>=visit.backAt)
+        {
+            double left,right;
+            SurfaceRange(me,left,right);
+            const double c=CenterX(me);
+            if(c<left-2||c>right+2)
+            {
+                const double inside=std::min(0.3*mine,(right-left)*0.5);   // a little way in, not just to the edge
+                StartWalk(me,c<left?left+inside:right-inside);
+                visit.backAt=app.clock+2;
+                ++visit.walkedBack;
+                Trace(L"%.1f visit: off the shared floor at x=%.0f, walking back (%.0f-%.0f)",app.clock,c,left,right);
+            }
+        }
     }
 
     void OnCommand(Mascot& m,UINT id)
@@ -7526,6 +7632,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
                 if(i+2<argc&&std::wstring(argv[i+1])==L"say"){visitSay=argv[i+2];i+=2;}
                 // Two on one computer: the other's copy is shown this far over, clear of her own window.
                 if(i+2<argc&&std::wstring(argv[i+1])==L"shift"){visit.shift=static_cast<float>(_wtof(argv[i+2]));i+=2;}
+                if(i+1<argc&&std::wstring(argv[i+1])==L"latemarks"){visit.lateMarks=true;++i;}
+                if(i+2<argc&&std::wstring(argv[i+1])==L"floor"){visit.floorLimit=static_cast<float>(_wtof(argv[i+2]));i+=2;}
             }
             else if(arg==L"--banter")
             {
@@ -9090,9 +9198,24 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
                     fwprintf(info,L"visit sent %u pictures (%u dropped) %.1f KB, received %u pictures %.1f KB, %.1f KB a picture out\n",c.sentPictures,c.droppedPictures,
                              c.sentBytes/1024.0,c.receivedPictures,c.receivedBytes/1024.0,c.sentPictures?c.sentBytes/1024.0/c.sentPictures:0.0);
                     fwprintf(info,L"visit ours x=%.2f m (%.1f px/m), theirs x=%.2f m (%.1f px/m in %dx%d), shown=%d at %ld,%ld-%ld,%ld, turn=%.2f, lines sent %d heard %d\n",
-                             ((m.windowX+m.renderer.Project(GroundAnchor(m)).x-WorkAreaOfWindow(m).left)/(m.pixelsPerUnit/0.08)),m.pixelsPerUnit/0.08,
+                             ((m.windowX+m.renderer.Project(GroundAnchor(m)).x-(WorkAreaOfWindow(m).left+WorkAreaOfWindow(m).right)*0.5)/(m.pixelsPerUnit/0.08)),m.pixelsPerUnit/0.08,
                              visit.last.x,visit.last.pixelsPerMetre,visit.last.width,visit.last.height,visit.shown.Visible()?1:0,r.left,r.top,r.right,r.bottom,
                              visit.turn,visit.linesSent,visit.linesHeard);
+                    fwprintf(info,L"visit floor: ours half %.2f m, theirs half %.2f m, shared half %.2f m; walked back %d times\n",
+                             (WorkAreaOfWindow(m).right-WorkAreaOfWindow(m).left)*0.5/(m.pixelsPerUnit/0.08),visit.last.floorHalf,visit.floorHalf,visit.walkedBack);
+                    fwprintf(info,L"visit theirs here: %d steps, largest %.0f px, %d turned back; ours: %d pictures without their marks\n",
+                             visit.steps,visit.largestStep,visit.backSteps,visit.unmatched);
+                    auto spread=[](std::vector<double> v){
+                        if(v.empty())return std::wstring(L"none");
+                        std::sort(v.begin(),v.end());
+                        auto at=[&](double f){return v[std::min(v.size()-1,static_cast<size_t>(f*(v.size()-1)))];};
+                        wchar_t text[128];
+                        swprintf_s(text,L"median %.1f, 90%% %.1f, 99%% %.1f, most %.1f",at(0.5),at(0.9),at(0.99),v.back());
+                        return std::wstring(text);};
+                    std::vector<double> gapsMs;
+                    for(const double g:visit.gaps)gapsMs.push_back(g*1000);
+                    fwprintf(info,L"visit theirs here, body: %d turned back; steps px %s; ms between pictures %s\n",visit.bodyBack,
+                             spread(visit.bodySteps).c_str(),spread(gapsMs).c_str());
                 }
                 for(const auto& [key,label]:MascotModel::IdleGestureChoices())
                     if(key.rfind(L"clip:",0)==0)fwprintf(info,L"%s = %s\n",key.c_str(),label.c_str());

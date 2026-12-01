@@ -7,6 +7,7 @@
 #include "Log.hpp"
 #include "Text.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #pragma comment(lib,"ws2_32.lib")
@@ -17,7 +18,7 @@ namespace MikuMikuDesktopPerch::Visit
     {
         // Each message: its length (u32, what follows), its kind (u8), then its contents.
         enum Kind:std::uint8_t {Hello=1,PictureKind=2,Chat=3};
-        constexpr char Magic[6]={'M','M','D','P','V','1'};
+        constexpr char Magic[6]={'M','M','D','P','V','2'};   // "V" and the protocol's version
         constexpr size_t Largest=32u<<20;   // a message longer than this ends the visit
 
         void Put(std::vector<std::uint8_t>& out,const void* data,size_t size)
@@ -57,7 +58,7 @@ namespace MikuMikuDesktopPerch::Visit
             std::vector<std::uint8_t> body;
             body.reserve(64+p.pixels.size()/2);
             PutValue(body,p.number);
-            for(const float f:{p.x,p.pixelsPerMetre,p.feetX,p.feetY,p.headX,p.headY})PutValue(body,f);
+            for(const float f:{p.x,p.floorHalf,p.pixelsPerMetre,p.feetX,p.feetY,p.headX,p.headY})PutValue(body,f);
             PutValue(body,static_cast<std::uint16_t>(p.width));
             PutValue(body,static_cast<std::uint16_t>(p.height));
             for(int y=0;y<p.height;++y)
@@ -85,7 +86,7 @@ namespace MikuMikuDesktopPerch::Visit
             auto take=[&](void* to,size_t n){if(static_cast<size_t>(end-data)<n)return false;std::memcpy(to,data,n);data+=n;return true;};
             std::uint16_t w=0,h=0;
             if(!take(&p.number,4))return false;
-            for(float* f:{&p.x,&p.pixelsPerMetre,&p.feetX,&p.feetY,&p.headX,&p.headY})if(!take(f,4))return false;
+            for(float* f:{&p.x,&p.floorHalf,&p.pixelsPerMetre,&p.feetX,&p.feetY,&p.headX,&p.headY})if(!take(f,4))return false;
             if(!take(&w,2)||!take(&h,2)||w==0||h==0)return false;
             p.width=w;p.height=h;
             p.pixels.assign(static_cast<size_t>(w)*h*4,0);
@@ -103,7 +104,7 @@ namespace MikuMikuDesktopPerch::Visit
                     x+=count;
                 }
             }
-            return std::isfinite(p.pixelsPerMetre)&&p.pixelsPerMetre>0&&std::isfinite(p.x);
+            return std::isfinite(p.pixelsPerMetre)&&p.pixelsPerMetre>0&&std::isfinite(p.x)&&std::isfinite(p.floorHalf);
         }
 
         bool StartNetworking(std::wstring& error)
@@ -329,21 +330,28 @@ namespace MikuMikuDesktopPerch::Visit
         return out;
     }
 
-    bool Link::Handle(std::uint8_t type,const std::uint8_t* data,size_t size)
+    bool Link::Handle(std::uint8_t type,const std::uint8_t* data,size_t size,std::wstring& problem)
     {
         switch(type)
         {
         case Hello:
         {
-            if(size<sizeof(Magic)||std::memcmp(data,Magic,sizeof(Magic))!=0)
+            if(size<sizeof(Magic)||std::memcmp(data,Magic,4)!=0)
             {
-                Fail(T(L"相手が MikuMikuDesktopPerch の訪問ではありませんでした。",L"The other side is not a MikuMikuDesktopPerch visit."));
+                problem=T(L"相手が MikuMikuDesktopPerch の訪問ではありませんでした。",L"The other side is not a MikuMikuDesktopPerch visit.");
+                return false;
+            }
+            if(std::memcmp(data,Magic,sizeof(Magic))!=0)
+            {
+                problem=T(L"相手の MikuMikuDesktopPerch の版が違います。同じ版どうしでつないでください。",L"The other side runs another version of MikuMikuDesktopPerch. Both need the same one.");
                 return false;
             }
             const std::wstring name=BodyText(data+sizeof(Magic),size-sizeof(Magic)).substr(0,40);
             std::lock_guard guard(lock);
             peerName=name;
-            Log(L"visit: %s is here",name.c_str());
+            greeted=true;
+            status=Status::Connected;
+            Log(L"visit: %s is here (%s)",name.c_str(),where.c_str());
             return true;
         }
         case PictureKind:
@@ -351,7 +359,7 @@ namespace MikuMikuDesktopPerch::Visit
             Picture p;
             if(!UnpackPicture(data,size,p))
             {
-                Fail(T(L"相手から届いた絵が読めませんでした。",L"A picture from the other side could not be read."));
+                problem=T(L"相手から届いた絵が読めませんでした。",L"A picture from the other side could not be read.");
                 return false;
             }
             std::lock_guard guard(lock);
@@ -373,38 +381,66 @@ namespace MikuMikuDesktopPerch::Visit
     void Link::Run(std::uintptr_t listenerHandle,std::uintptr_t joinedHandle)
     {
         SOCKET listener=static_cast<SOCKET>(listenerHandle),s=static_cast<SOCKET>(joinedHandle);
-        if(listener!=INVALID_SOCKET)
+        for(;;)
         {
-            while(!stop&&s==INVALID_SOCKET)
+            if(listener!=INVALID_SOCKET)
             {
-                fd_set r;
-                FD_ZERO(&r);FD_SET(listener,&r);
-                timeval wait{0,100000};
-                if(select(0,&r,nullptr,nullptr,&wait)>0)s=accept(listener,nullptr,nullptr);
+                while(!stop&&s==INVALID_SOCKET)
+                {
+                    fd_set r;
+                    FD_ZERO(&r);FD_SET(listener,&r);
+                    timeval wait{0,100000};
+                    if(select(0,&r,nullptr,nullptr,&wait)>0)s=accept(listener,nullptr,nullptr);
+                }
+                if(s==INVALID_SOCKET)break;
+                u_long nonBlocking=1;
+                ioctlsocket(s,FIONBIO,&nonBlocking);
             }
-            closesocket(listener);
-            if(s==INVALID_SOCKET)return;
-            u_long nonBlocking=1;
-            ioctlsocket(s,FIONBIO,&nonBlocking);
+            const std::wstring why=Serve(static_cast<std::uintptr_t>(s));
+            shutdown(s,SD_BOTH);
+            closesocket(s);
+            s=INVALID_SOCKET;
+            if(stop)break;
+            // Waiting, a connection that never greeted us (a port check, another program) is
+            // not the visitor: wait on.
+            if(listener!=INVALID_SOCKET&&!greeted)
+            {
+                Log(L"visit: a connection without a greeting (%s); waiting on",why.c_str());
+                continue;
+            }
+            Fail(why);
+            break;
         }
+        if(listener!=INVALID_SOCKET)closesocket(listener);
+    }
+
+    // One connection, until it ends: why it ended (empty when asked to stop).
+    std::wstring Link::Serve(std::uintptr_t handle)
+    {
+        const SOCKET s=static_cast<SOCKET>(handle);
         BOOL noDelay=TRUE;
         setsockopt(s,IPPROTO_TCP,TCP_NODELAY,reinterpret_cast<const char*>(&noDelay),sizeof(noDelay));
+        greeted=false;
         {
             std::vector<std::uint8_t> hello(Magic,Magic+sizeof(Magic));
             std::lock_guard guard(lock);
             const auto name=TextBody(ownName);
             hello.insert(hello.end(),name.begin(),name.end());
-            pendingOther.push_front(Message(Hello,hello));
+            pendingOther.clear();
+            pendingPicture.clear();
+            pendingOther.push_back(Message(Hello,hello));
         }
-        status=Status::Connected;
-        Log(L"visit: connected (%s)",Where().c_str());
+        Log(L"visit: connection open (%s), greeting",Where().c_str());
 
         std::vector<std::uint8_t> in,out;
         size_t outAt=0;
         bool outPicture=false;
         std::vector<std::uint8_t> chunk(1<<16);
+        const auto opened=std::chrono::steady_clock::now();
         while(!stop)
         {
+            if(!greeted&&std::chrono::steady_clock::now()-opened>std::chrono::seconds(10))
+                return T(L"相手から挨拶が来ませんでした。",L"The other side never greeted.");
             if(outAt>=out.size())
             {
                 out.clear();outAt=0;outPicture=false;
@@ -416,36 +452,36 @@ namespace MikuMikuDesktopPerch::Visit
             FD_ZERO(&r);FD_ZERO(&w);FD_SET(s,&r);
             if(outAt<out.size())FD_SET(s,&w);
             timeval wait{0,10000};
-            if(select(0,&r,&w,nullptr,&wait)<0){Fail(T(L"接続が切れました。",L"The connection was lost."));break;}
+            if(select(0,&r,&w,nullptr,&wait)<0)return T(L"接続が切れました。",L"The connection was lost.");
             if(FD_ISSET(s,&r))
             {
                 const int got=recv(s,reinterpret_cast<char*>(chunk.data()),static_cast<int>(chunk.size()),0);
-                if(got==0){Fail(T(L"相手が帰りました。",L"The other side left."));break;}
-                if(got<0&&WSAGetLastError()==WSAECONNRESET){Fail(T(L"相手が帰りました。",L"The other side left."));break;}
-                if(got<0&&WSAGetLastError()!=WSAEWOULDBLOCK){Fail(T(L"接続が切れました。",L"The connection was lost."));break;}
+                if(got==0)return T(L"相手が帰りました。",L"The other side left.");
+                if(got<0&&WSAGetLastError()==WSAECONNRESET)return T(L"相手が帰りました。",L"The other side left.");
+                if(got<0&&WSAGetLastError()!=WSAEWOULDBLOCK)return T(L"接続が切れました。",L"The connection was lost.");
                 if(got>0)
                 {
                     in.insert(in.end(),chunk.begin(),chunk.begin()+got);
                     {std::lock_guard guard(lock);counts.receivedBytes+=static_cast<std::uint64_t>(got);}
                     size_t at=0;
-                    bool ok=true;
-                    while(ok&&in.size()-at>=5)
+                    while(in.size()-at>=5)
                     {
                         std::uint32_t length=0;
                         std::memcpy(&length,in.data()+at,4);
-                        if(length==0||length>Largest){Fail(T(L"相手から読めないものが届きました。",L"Something unreadable came from the other side."));ok=false;break;}
+                        if(length==0||length>Largest)return T(L"相手から読めないものが届きました。",L"Something unreadable came from the other side.");
                         if(in.size()-at-4<length)break;
-                        ok=Handle(in[at+4],in.data()+at+5,length-1);
+                        // Before the greeting, only a greeting.
+                        if(!greeted&&in[at+4]!=Hello)return T(L"相手が MikuMikuDesktopPerch の訪問ではありませんでした。",L"The other side is not a MikuMikuDesktopPerch visit.");
+                        if(std::wstring problem;!Handle(in[at+4],in.data()+at+5,length-1,problem))return problem;
                         at+=4+static_cast<size_t>(length);
                     }
-                    if(!ok)break;
                     in.erase(in.begin(),in.begin()+static_cast<std::ptrdiff_t>(at));
                 }
             }
             if(outAt<out.size()&&FD_ISSET(s,&w))
             {
                 const int put=send(s,reinterpret_cast<const char*>(out.data()+outAt),static_cast<int>(std::min<size_t>(out.size()-outAt,1<<20)),0);
-                if(put<0&&WSAGetLastError()!=WSAEWOULDBLOCK){Fail(T(L"接続が切れました。",L"The connection was lost."));break;}
+                if(put<0&&WSAGetLastError()!=WSAEWOULDBLOCK)return T(L"接続が切れました。",L"The connection was lost.");
                 if(put>0)
                 {
                     outAt+=static_cast<size_t>(put);
@@ -455,8 +491,7 @@ namespace MikuMikuDesktopPerch::Visit
                 }
             }
         }
-        shutdown(s,SD_BOTH);
-        closesocket(s);
+        return {};
     }
 
     // ---- The other character on this desktop ------------------------------------------

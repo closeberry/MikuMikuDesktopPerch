@@ -14,7 +14,7 @@ namespace MikuMikuDesktopPerch::Visit
     // Visiting (a prototype): two people's characters stand on both desktops' floor lines,
     // each drawn by its own owner. Only finished pictures travel, never the model: each side
     // sends its character's frame with where her feet and head are in it, how many pixels a
-    // metre is in it, and where she stands on the floor (metres from the screen's left edge).
+    // metre is in it, and where she stands on the floor (metres from the middle of the screen).
     // The other side draws the picture at its own pixels a metre, feet on its floor line, so
     // both screens keep the same distance between the two and the same heights.
 
@@ -26,7 +26,8 @@ namespace MikuMikuDesktopPerch::Visit
         float feetX=0,feetY=0;    // the ground point under her, in the picture's pixels
         float headX=0,headY=0;    // just above her head (where a bubble's tail points)
         float pixelsPerMetre=1;   // in the picture
-        float x=0;                // the feet's place on the floor, metres from the screen's left edge
+        float x=0;                // the feet's place on the floor, metres from the middle of the screen
+        float floorHalf=0;        // half the sender's floor (its screen's width), metres
         std::uint32_t number=0;
     };
 
@@ -70,11 +71,13 @@ namespace MikuMikuDesktopPerch::Visit
     private:
         void Run(std::uintptr_t listener,std::uintptr_t joined);   // SOCKETs (winsock2.h stays out of here)
         void Fail(const std::wstring& why);
-        bool Handle(std::uint8_t type,const std::uint8_t* data,size_t size);
+        std::wstring Serve(std::uintptr_t socket);
+        bool Handle(std::uint8_t type,const std::uint8_t* data,size_t size,std::wstring& problem);
 
         std::thread thread;
         std::atomic<Status> status{Status::Off};
         std::atomic<bool> stop{false};
+        std::atomic<bool> greeted{false};   // the other side has said hello on this connection
         mutable std::mutex lock;
         std::wstring problem,peerName,ownName,where;
         std::vector<std::uint8_t> pendingPicture;          // packed, not yet started

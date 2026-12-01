@@ -1231,7 +1231,7 @@ namespace MikuMikuDesktopPerch
             const D3D12_RANGE range{0,static_cast<SIZE_T>(f.capturePitch)*f.captureHeight};
             if(SUCCEEDED(f.capture->Map(0,&range,reinterpret_cast<void**>(&data))))
             {
-                capturedWidth=f.captureWidth;capturedHeight=f.captureHeight;
+                capturedWidth=f.captureWidth;capturedHeight=f.captureHeight;capturedFrame=f.captureFrame;
                 capturePixels.resize(static_cast<size_t>(capturedWidth)*capturedHeight*4);
                 for(UINT y=0;y<capturedHeight;++y)
                     std::memcpy(capturePixels.data()+static_cast<size_t>(y)*capturedWidth*4,data+static_cast<size_t>(y)*f.capturePitch,capturedWidth*4);
@@ -1854,6 +1854,7 @@ namespace MikuMikuDesktopPerch
                 const D3D12_BOX all{0,0,0,windowWidth,windowHeight,1};
                 commandList->CopyTextureRegion(&whole,0,0,0,&src,&all);
                 f.captureWidth=windowWidth;f.captureHeight=windowHeight;f.capturePitch=pitch;
+                f.captureFrame=framesRendered+1;   // this frame, counted below once submitted
                 f.captured=true;
             }
         }
@@ -1866,6 +1867,7 @@ namespace MikuMikuDesktopPerch
         f.fenceValue=nextFenceValue++;
         queue->Signal(fence.Get(),f.fenceValue);
         lastRenderedIndex=index;
+        ++framesRendered;
         // The frame's position in the window is a composition property: set it in the same
         // composition transaction as this frame, so the two never show apart.
         const bool moved=visualOffset.x!=appliedVisualOffset.x||visualOffset.y!=appliedVisualOffset.y;
@@ -1934,12 +1936,12 @@ namespace MikuMikuDesktopPerch
         return true;
     }
 
-    bool MascotRenderer::TakeCapture(std::vector<std::uint8_t>& pixels,UINT& w,UINT& h)
+    bool MascotRenderer::TakeCapture(std::vector<std::uint8_t>& pixels,UINT& w,UINT& h,std::uint64_t& frame)
     {
         if(!captureFresh)return false;
         captureFresh=false;
         pixels.swap(capturePixels);
-        w=capturedWidth;h=capturedHeight;
+        w=capturedWidth;h=capturedHeight;frame=capturedFrame;
         return true;
     }
 
