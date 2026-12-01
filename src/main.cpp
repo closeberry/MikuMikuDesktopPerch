@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include "ApiServer.hpp"
+#include "Visit.hpp"
 #include "AudioDecode.hpp"
 #include "ChatWindows.hpp"
 #include "HttpJson.hpp"
@@ -100,7 +101,8 @@ namespace
     enum MenuId:UINT {IdOpenModel=100,IdOpenMotion,IdCloseMotion,IdOpenIdleMotion,IdAddIdleMotion,IdCloseIdleMotion,
                       IdOpenClickMotion,IdCloseClickMotion,IdWindowMode,IdStayPut,IdWalkLeft,IdWalkRight,IdSettings,IdExit,IdTalk,
                       IdOpenWalkMotion,IdOpenRunMotion,IdCloseGaitMotion,IdOpenFaceMotion,IdCloseFaceMotion,IdAddCharacter,IdRemoveCharacter,IdPlanner,IdCancelTimers,IdFocus,
-                      IdOpenWindowMotion,IdAddWindowMotion,IdCloseWindowMotion,IdResetPose,IdResetPoseAll,IdAlbumShot,IdOpenAlbum,IdDungeon,IdMahjong,IdAirHockey,IdTableTennis,IdBowling,IdRuins,IdHanafuda,IdOthello,IdGomoku,IdShogi,IdHexWar,IdBlackjack,IdOldMaid,IdPoker,IdGinRummy,IdPageOne,IdBlockTower,IdChess,IdSolitaire,IdForts,IdGolf,IdGolf3,IdGolf3Random,IdGolf6};
+                      IdOpenWindowMotion,IdAddWindowMotion,IdCloseWindowMotion,IdResetPose,IdResetPoseAll,IdAlbumShot,IdOpenAlbum,IdDungeon,IdMahjong,IdAirHockey,IdTableTennis,IdBowling,IdRuins,IdHanafuda,IdOthello,IdGomoku,IdShogi,IdHexWar,IdBlackjack,IdOldMaid,IdPoker,IdGinRummy,IdPageOne,IdBlockTower,IdChess,IdSolitaire,IdForts,IdGolf,IdGolf3,IdGolf3Random,IdGolf6,
+                      IdVisitListen,IdVisitJoin,IdVisitLeave,IdVisitWave,IdVisitNod,IdVisitClap,IdVisitPeace,IdVisitSurprised,IdVisitThumbsUp};
     constexpr UINT IdTimerMinutes=300;      // + minutes: the menu's quick timers
     constexpr UINT IdTreasure=600;          // + the treasure's place in Dungeon::TreasureBook: look at it
     constexpr double LookIdleSeconds=8.0;   // stop following a cursor that has not moved for this long
@@ -406,6 +408,29 @@ namespace
         std::uint32_t random=0x2545F491u;
         float Random01(){random^=random<<13;random^=random>>17;random^=random<<5;return (random&0xFFFFFF)/16777216.0f;}
     } app;
+
+    // Visiting (a prototype, see Visit.hpp): the first character's picture goes to the other
+    // side, and the other side's character stands on this desktop's floor line.
+    struct VisitState
+    {
+        bool menu=false;                       // --visit: the menu offers it
+        std::unique_ptr<Visit::Link> link;
+        Visit::Shown shown;                    // the other character here
+        SpeechBubble bubble;                   // her lines
+        Visit::Picture last;                   // her newest picture
+        bool fresh=false;
+        double lastAt=-1;                      // when it came (app clock)
+        double sendAt=0;                       // when ours next goes
+        std::uint32_t number=0;
+        double feetX=0;                        // where her feet are on this screen
+        float turn=0;                          // ours turned toward her (UpdateFacing)
+        double faceUntil=-1;                   // after a line, facing her a while
+        Visit::Status told=Visit::Status::Off; // the state last told
+        int linesSent=0,linesHeard=0;
+        float shift=0;                         // --visit ... shift <m>: hers shown this far over (tests on one computer)
+        static constexpr int MaxHeight=480;    // pictures are sent at most this high
+        static constexpr double SendRate=20;   // pictures a second
+    } visit;
 
     CharacterSettings& Own(const Mascot& m){return app.settings.characters[m.slot];}
 
@@ -1525,6 +1550,8 @@ namespace
         // Watching the mahjong game: turned toward its window.
         else if(RECT r{};m.watchingMahjong&&!BanterPartner(m)&&GameWindowRect(r))
             target=DirectX::XMConvertToRadians((r.left+r.right)/2.0>CenterX(m)?-35.0f:35.0f);
+        // Visited: turned toward the other character (UpdateVisit).
+        if(target==0&&!app.mascots.empty()&&&m==app.mascots.front().get())target=visit.turn;
         m.model.SetTurn(target);
     }
 
@@ -1666,6 +1693,7 @@ namespace
         for(const auto& m:app.mascots)
             if(m->hwnd&&!m->behindSurface)
                 SetWindowPos(m->hwnd,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER);
+        visit.shown.KeepOnTop();
         RaiseOverlays();
     }
 
@@ -1750,6 +1778,38 @@ namespace
         else
             AppendMenuW(menu,MF_STRING,IdResetPose,T(L"ポーズと物理をリセット",L"Reset pose and physics"));
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+        // Visiting (a prototype: only with --visit).
+        if(visit.menu)
+        {
+            HMENU visiting=CreatePopupMenu();
+            const Visit::Status status=visit.link?visit.link->State():Visit::Status::Off;
+            if(status==Visit::Status::Off||status==Visit::Status::Closed)
+            {
+                AppendMenuW(visiting,MF_STRING,IdVisitListen,Fmt(T(L"来てもらう（ポート {0} で待つ）",L"Have someone over (wait on port {0})"),{std::to_wstring(Visit::Link::DefaultPort)}).c_str());
+                AppendMenuW(visiting,MF_STRING,IdVisitJoin,T(L"遊びに行く...",L"Go visiting..."));
+            }
+            else
+            {
+                const std::wstring peer=visit.link->PeerName();
+                const std::wstring state=status==Visit::Status::Listening?Fmt(T(L"待っています（{0}）",L"Waiting ({0})"),{visit.link->Where()}):
+                                         status==Visit::Status::Connecting?Fmt(T(L"つないでいます（{0}）",L"Connecting ({0})"),{visit.link->Where()}):
+                                         Fmt(T(L"{0} と一緒",L"With {0}"),{peer.empty()?visit.link->Where():peer});
+                AppendMenuW(visiting,MF_STRING|MF_GRAYED,0,state.c_str());
+                const UINT talking=status==Visit::Status::Connected?0:MF_GRAYED;
+                AppendMenuW(visiting,MF_STRING|talking,IdTalk,T(L"話す...",L"Say..."));
+                AppendMenuW(visiting,MF_SEPARATOR,0,nullptr);
+                AppendMenuW(visiting,MF_STRING|talking,IdVisitWave,T(L"手を振る",L"Wave"));
+                AppendMenuW(visiting,MF_STRING|talking,IdVisitNod,T(L"うなずく",L"Nod"));
+                AppendMenuW(visiting,MF_STRING|talking,IdVisitClap,T(L"拍手",L"Clap"));
+                AppendMenuW(visiting,MF_STRING|talking,IdVisitPeace,T(L"ピース",L"Peace"));
+                AppendMenuW(visiting,MF_STRING|talking,IdVisitSurprised,T(L"驚く",L"Surprised"));
+                AppendMenuW(visiting,MF_STRING|talking,IdVisitThumbsUp,T(L"いいね",L"Thumbs up"));
+                AppendMenuW(visiting,MF_SEPARATOR,0,nullptr);
+                AppendMenuW(visiting,MF_STRING,IdVisitLeave,status==Visit::Status::Connected?T(L"お開きにする",L"Say goodbye"):T(L"やめる",L"Stop"));
+            }
+            AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(visiting),T(L"訪問（試作）",L"Visiting (prototype)"));
+            AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+        }
         // The games, under one submenu.
         {
             HMENU games=CreatePopupMenu();
@@ -2406,12 +2466,32 @@ namespace
         }
     }
 
+    // Visiting, the first character is the user's own: what the user types she says to the
+    // other side (in her bubble here, in hers there), not to the LLM.
+    bool VisitTalking(const Mascot& m)
+    {
+        return visit.link&&visit.link->State()==Visit::Status::Connected&&!app.mascots.empty()&&&m==app.mascots.front().get();
+    }
+
+    void VisitSay(Mascot& m,const std::wstring& text)
+    {
+        if(text.empty())return;
+        SayFixed(m,text);
+        visit.link->SendChat(text);
+        visit.faceUntil=app.clock+8;
+        ++visit.linesSent;
+        Trace(L"%.1f visit: said %s",app.clock,text.c_str());
+    }
+
     void OpenChatInput(Mascot& m)
     {
         // Just above the feet, over the legs, so it is close to her without hiding the face.
         const RECT r=FrameRect(m);
         const POINT ground=GroundPointOnScreen(m);
-        m.chatInput.Open(m.hwnd,{(r.left+r.right)/2,ground.y-static_cast<LONG>(ModelHeightPixels(m)*0.12)},[&m](const std::wstring& text){UserSaid(m,text);});
+        m.chatInput.Open(m.hwnd,{(r.left+r.right)/2,ground.y-static_cast<LONG>(ModelHeightPixels(m)*0.12)},[&m](const std::wstring& text){
+            if(VisitTalking(m))VisitSay(m,text);
+            else UserSaid(m,text);
+        });
     }
 
     // Show and say the reply as far as text goes (it only ever grows).
@@ -5846,6 +5926,140 @@ namespace
         Trace(L"%.1f reset pose and physics",app.clock);
     }
 
+    // ---- Visiting (a prototype; Visit.hpp) ------------------------------------------------
+
+    bool InGame(const Mascot& m)
+    {
+        return m.inDungeon||m.inMahjong||m.inAirHockey||m.inTableTennis||m.inBowling||m.inHanafuda||m.inOthello||m.inGomoku||m.inShogi||m.inHexWar||
+               m.inBlackjack||m.inOldMaid||m.inPoker||m.inGinRummy||m.inBlockTower||m.inPageOne||m.inChess||m.inSolitaire||m.inForts||m.inRuins||m.inGolf;
+    }
+
+    // listen: where to wait ("50505", "127.0.0.1:50505"); otherwise the address to join.
+    void StartVisit(bool listen,const std::wstring& address)
+    {
+        if(app.mascots.empty())return;
+        Mascot& me=*app.mascots.front();
+        if(!visit.link)visit.link=std::make_unique<Visit::Link>();
+        std::wstring error;
+        const std::wstring name=me.character.name.empty()?me.model.ModelName():me.character.name;
+        const bool ok=listen?visit.link->Listen(address,name,error):visit.link->Join(address,name,error);
+        if(!ok){me.bubble.ShowNotice(error);return;}
+        visit.told=visit.link->State();
+        visit.lastAt=-1;
+        visit.number=0;
+        if(listen)me.bubble.ShowNotice(Fmt(T(L"{0} で待っています。",L"Waiting on {0}."),{visit.link->Where()}));
+    }
+
+    void EndVisit()
+    {
+        if(visit.link)visit.link->Close();
+        visit.link.reset();
+        visit.shown.Hide();
+        visit.bubble.Hide();
+        visit.turn=0;
+        visit.lastAt=-1;
+        visit.told=Visit::Status::Off;
+        for(const auto& m:app.mascots)m->renderer.SetCapture(false);
+    }
+
+    // Each frame: our picture out (at SendRate), hers in and shown on our floor line, her
+    // lines in her bubble, ours turned toward her when she is near or after a line.
+    void UpdateVisit(double dt)
+    {
+        if(!visit.link||app.mascots.empty())return;
+        Visit::Link& link=*visit.link;
+        Mascot& me=*app.mascots.front();
+        const Visit::Status status=link.State();
+        if(status!=visit.told)
+        {
+            visit.told=status;
+            const std::wstring peer=link.PeerName().empty()?T(L"相手",L"The other side"):link.PeerName();
+            if(status==Visit::Status::Connected)Trace(L"%.1f visit: connected to %s",app.clock,link.Where().c_str());
+            if(status==Visit::Status::Closed)
+            {
+                const std::wstring problem=link.Problem();
+                Trace(L"%.1f visit: closed (%s)",app.clock,problem.c_str());
+                if(!InGame(me))me.bubble.ShowNotice(problem.empty()?T(L"訪問が終わりました。",L"The visit ended."):problem);
+            }
+        }
+        const bool connected=status==Visit::Status::Connected;
+        const bool home=!InGame(me);
+
+        // Ours, out.
+        me.renderer.SetCapture(connected&&home&&app.clock>=visit.sendAt-0.02);
+        if(std::vector<std::uint8_t> pixels;connected&&home&&app.clock>=visit.sendAt)
+            if(UINT w=0,h=0;me.renderer.TakeCapture(pixels,w,h)&&w>0&&h>0)
+            {
+                visit.sendAt=std::max(visit.sendAt+1.0/visit.SendRate,app.clock);
+                Visit::Picture p;
+                p.pixels=std::move(pixels);
+                p.width=static_cast<int>(w);p.height=static_cast<int>(h);
+                const POINT feet=me.renderer.Project(GroundAnchor(me));
+                p.feetX=static_cast<float>(feet.x);p.feetY=static_cast<float>(feet.y);
+                p.headX=p.feetX;p.headY=0;
+                if(std::array<float,3> head{};me.model.HeadPosition(head))
+                {
+                    const POINT at=me.renderer.Project(head);
+                    p.headX=static_cast<float>(at.x);
+                    p.headY=static_cast<float>(at.y-ModelHeightPixels(me)*0.13);
+                }
+                p.pixelsPerMetre=me.pixelsPerUnit/0.08f;   // 1 MMD unit = 8 cm
+                const RECT work=WorkAreaOfWindow(me);
+                p.x=static_cast<float>((me.windowX+feet.x-work.left)/p.pixelsPerMetre);
+                p.number=++visit.number;
+                Visit::Shrink(p,visit.MaxHeight);
+                link.SendPicture(p);
+            }
+
+        // Hers, in.
+        if(Visit::Picture p;link.TakePicture(p)){visit.last=std::move(p);visit.lastAt=app.clock;visit.fresh=true;}
+        const float mine=me.pixelsPerUnit/0.08f;
+        const RECT work=WorkAreaOfWindow(me);
+        if(!connected||visit.lastAt<0||app.clock-visit.lastAt>3||app.paused)
+        {
+            visit.shown.Hide();
+            if(visit.bubble.Visible())visit.bubble.Hide();
+        }
+        else if(visit.fresh)
+        {
+            visit.fresh=false;
+            const POINT feet{work.left+static_cast<LONG>(std::lround((visit.last.x+visit.shift)*mine)),work.bottom};
+            visit.feetX=feet.x;
+            visit.shown.Show(visit.last,feet,mine/visit.last.pixelsPerMetre);
+        }
+
+        // Her lines.
+        for(const auto& line:link.TakeChats())
+        {
+            if(!visit.bubble.Handle())visit.bubble.Create(app.hwnd);
+            visit.bubble.Begin(link.PeerName());
+            visit.bubble.Append(line);
+            visit.bubble.Finish();
+            visit.faceUntil=app.clock+8;
+            ++visit.linesHeard;
+            Trace(L"%.1f visit: heard %s",app.clock,line.c_str());
+        }
+        if(visit.bubble.Handle())
+        {
+            const RECT r=visit.shown.Rect();
+            const int half=static_cast<int>((r.bottom-visit.shown.Head().y)*0.08);
+            if(RECT own{};me.bubble.Placed(own)&&me.bubble.Age()>visit.bubble.Age())visit.bubble.SetAvoid({own});
+            else visit.bubble.SetAvoid({});
+            visit.bubble.Tick(dt,visit.shown.Head(),half,work,!visit.shown.Visible());
+        }
+
+        // Facing her: near (within 1.6 m), or a while after a line either way.
+        float turn=0;
+        if(visit.shown.Visible()&&me.place==Place::Ground&&!InGame(me))
+        {
+            const double ours=me.windowX+me.renderer.Project(GroundAnchor(me)).x;
+            const double apart=std::abs(visit.feetX-ours)/mine;
+            if(apart>0.05&&(apart<1.6||app.clock<visit.faceUntil))
+                turn=DirectX::XMConvertToRadians(visit.feetX>ours?-25.0f:25.0f);
+        }
+        visit.turn=turn;
+    }
+
     void OnCommand(Mascot& m,UINT id)
     {
         if(id>=IdTreasure&&id<IdTreasure+100){ShowTreasure(m,id-IdTreasure);return;}
@@ -5861,8 +6075,36 @@ namespace
         switch(id)
         {
         case IdTalk:
-            OpenChatInput(m);
+            OpenChatInput(VisitTalking(*app.mascots.front())?*app.mascots.front():m);
             break;
+        case IdVisitListen:
+            StartVisit(true,std::to_wstring(Visit::Link::DefaultPort));
+            break;
+        case IdVisitJoin:
+        {
+            // The address in the same one-line box as talking.
+            Mascot& me=*app.mascots.front();
+            const RECT r=FrameRect(me);
+            const POINT ground=GroundPointOnScreen(me);
+            me.bubble.ShowNotice(T(L"相手のアドレスを入れてください（例: 192.168.1.10 や 192.168.1.10:50505）。",L"Enter the other side's address (e.g. 192.168.1.10 or 192.168.1.10:50505)."));
+            me.chatInput.Open(me.hwnd,{(r.left+r.right)/2,ground.y-static_cast<LONG>(ModelHeightPixels(me)*0.12)},[](const std::wstring& address){
+                if(!address.empty())StartVisit(false,address);
+            });
+            break;
+        }
+        case IdVisitLeave:
+            EndVisit();
+            break;
+        case IdVisitWave:case IdVisitNod:case IdVisitClap:case IdVisitPeace:case IdVisitSurprised:case IdVisitThumbsUp:
+        {
+            // Done by ours here: the other side sees it in her picture.
+            Mascot& me=*app.mascots.front();
+            const wchar_t* name=id==IdVisitWave?L"wave":id==IdVisitNod?L"nod":id==IdVisitClap?L"clap":id==IdVisitPeace?L"peace":id==IdVisitSurprised?L"surprised":L"thumbsup";
+            const bool done=me.model.Emote(name)||me.model.EmoteSeated(name,2.5);
+            Trace(L"%.1f visit: %s %s",app.clock,name,done?L"done":L"not now");
+            visit.faceUntil=app.clock+6;
+            break;
+        }
         case IdPlanner:
             ShowPlannerWindow(m.hwnd,app.planner,[](int done){
                 for(int i=0;i<done;++i)for(const auto& owned:app.mascots)AddBond(*owned,BondAction::Todo);
@@ -6994,6 +7236,9 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
     std::vector<std::array<float,3>> clearance;
     std::vector<std::array<std::wstring,2>> clearanceBones;
     bool snapshotDoze=false;         // --doze: doze off from the start
+    // --visit [listen <port|127.0.0.1:port> | join <host[:port]> [say <text>]]: the visiting
+    // prototype in the menu, and (with listen or join) started at once; say: a line 6 s after connecting.
+    std::wstring visitListen,visitJoin,visitSay;
     std::array<std::wstring,2> snapshotGait;   // --walk-motion / --run-motion <vmd>: use that gait motion
     std::wstring snapshotFace;                 // --face-motion <vmd>: use that usual face
     std::optional<int> snapshotFps;           // --fps <n>: drawing rate for this run
@@ -7272,6 +7517,15 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
             {
                 PretendVersion(argv[++i]);   // an update to the latest release is offered (and checked at once)
                 app.nextUpdateCheck=5;
+            }
+            else if(arg==L"--visit")
+            {
+                visit.menu=true;
+                if(i+2<argc&&std::wstring(argv[i+1])==L"listen"){visitListen=argv[i+2];i+=2;}
+                else if(i+2<argc&&std::wstring(argv[i+1])==L"join"){visitJoin=argv[i+2];i+=2;}
+                if(i+2<argc&&std::wstring(argv[i+1])==L"say"){visitSay=argv[i+2];i+=2;}
+                // Two on one computer: the other's copy is shown this far over, clear of her own window.
+                if(i+2<argc&&std::wstring(argv[i+1])==L"shift"){visit.shift=static_cast<float>(_wtof(argv[i+2]));i+=2;}
             }
             else if(arg==L"--banter")
             {
@@ -8122,6 +8376,9 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
         Updater::CleanUp();
     }
     ApplyApi();
+    if(!visitListen.empty())StartVisit(true,visitListen);
+    else if(!visitJoin.empty())StartVisit(false,visitJoin);
+    double visitConnectedAt=-1;   // --visit ... say: when the line is due
 
     // Diagnostics act on the first character.
     Mascot& first=*app.mascots.front();
@@ -8221,6 +8478,11 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
                     // Her bubble goes too (nothing ticks it while paused); the next draw after
                     // the pause shows it again if it is still up.
                     if(fullscreen&&m->bubble.Handle())ShowWindow(m->bubble.Handle(),SW_HIDE);
+                }
+                if(fullscreen)
+                {
+                    visit.shown.Hide();
+                    if(visit.bubble.Handle())ShowWindow(visit.bubble.Handle(),SW_HIDE);
                 }
             }
         }
@@ -8471,6 +8733,12 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
             UpdateChatBubble(m,dt);
             UpdateShowing(m);
             m.renderer.Render(m.model,app.settings.edgeScale);
+        }
+        UpdateVisit(dt);
+        if(!visitSay.empty()&&VisitTalking(first))
+        {
+            if(visitConnectedAt<0)visitConnectedAt=app.clock;
+            else if(app.clock>visitConnectedAt+6){VisitSay(first,visitSay);visitSay.clear();}
         }
         // The GPU is shared: once it stops, no character is drawn until the app starts again.
         {
@@ -8769,6 +9037,14 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
                 const UINT bw=static_cast<UINT>(bubble.rect.right-bubble.rect.left),bh=static_cast<UINT>(bubble.rect.bottom-bubble.rect.top);
                 WritePng(snapshotPath+L".bubble.png",bw,bh,bw*4,bubble.pixels.data());
             }
+            // The visitor's last picture as it came, and her bubble.
+            if(visit.link&&visit.last.width>0)
+                WritePng(snapshotPath+L".visitor.png",static_cast<UINT>(visit.last.width),static_cast<UINT>(visit.last.height),static_cast<UINT>(visit.last.width*4),visit.last.pixels.data());
+            if(AlbumLayer bubble;visit.bubble.Picture(bubble.pixels,bubble.rect))
+            {
+                const UINT bw=static_cast<UINT>(bubble.rect.right-bubble.rect.left),bh=static_cast<UINT>(bubble.rect.bottom-bubble.rect.top);
+                WritePng(snapshotPath+L".visitor-bubble.png",bw,bh,bw*4,bubble.pixels.data());
+            }
             if(FILE* info=nullptr;_wfopen_s(&info,(snapshotPath+L".txt").c_str(),L"w, ccs=UTF-8")==0&&info)
             {
                 const auto rest=m.model.ArmRestAngles(),fix=m.model.ArmCorrections();
@@ -8805,6 +9081,19 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
                 if(snapshotBlockTower)fwprintf(info,L"%s",DescribeBlockTower().c_str());
                 if(snapshotOldMaid)fwprintf(info,L"%s",DescribeOldMaid().c_str());
                 fwprintf(info,L"%s",m.model.DescribeWindowMotions().c_str());
+                if(visit.link)
+                {
+                    const auto c=visit.link->Totals();
+                    const RECT r=visit.shown.Rect();
+                    fwprintf(info,L"visit state=%d where=%s peer=%s problem=%s\n",static_cast<int>(visit.link->State()),visit.link->Where().c_str(),
+                             visit.link->PeerName().c_str(),visit.link->Problem().c_str());
+                    fwprintf(info,L"visit sent %u pictures (%u dropped) %.1f KB, received %u pictures %.1f KB, %.1f KB a picture out\n",c.sentPictures,c.droppedPictures,
+                             c.sentBytes/1024.0,c.receivedPictures,c.receivedBytes/1024.0,c.sentPictures?c.sentBytes/1024.0/c.sentPictures:0.0);
+                    fwprintf(info,L"visit ours x=%.2f m (%.1f px/m), theirs x=%.2f m (%.1f px/m in %dx%d), shown=%d at %ld,%ld-%ld,%ld, turn=%.2f, lines sent %d heard %d\n",
+                             ((m.windowX+m.renderer.Project(GroundAnchor(m)).x-WorkAreaOfWindow(m).left)/(m.pixelsPerUnit/0.08)),m.pixelsPerUnit/0.08,
+                             visit.last.x,visit.last.pixelsPerMetre,visit.last.width,visit.last.height,visit.shown.Visible()?1:0,r.left,r.top,r.right,r.bottom,
+                             visit.turn,visit.linesSent,visit.linesHeard);
+                }
                 for(const auto& [key,label]:MascotModel::IdleGestureChoices())
                     if(key.rfind(L"clip:",0)==0)fwprintf(info,L"%s = %s\n",key.c_str(),label.c_str());
                 for(size_t i=0;i<clearance.size();++i)
@@ -8817,6 +9106,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
     }
     if(foregroundHook)UnhookWinEvent(foregroundHook);
     CloseHandle(timer);
+    EndVisit();
     app.mascots.clear();
 
     if(instanceMutex){CloseHandle(instanceMutex);instanceMutex=nullptr;}

@@ -1223,6 +1223,23 @@ namespace MikuMikuDesktopPerch
                 f.readback->Unmap(0,&none);
             }
         }
+        // So has this slot's copy of the whole frame (SetCapture).
+        if(f.captured)
+        {
+            f.captured=false;
+            std::uint8_t* data=nullptr;
+            const D3D12_RANGE range{0,static_cast<SIZE_T>(f.capturePitch)*f.captureHeight};
+            if(SUCCEEDED(f.capture->Map(0,&range,reinterpret_cast<void**>(&data))))
+            {
+                capturedWidth=f.captureWidth;capturedHeight=f.captureHeight;
+                capturePixels.resize(static_cast<size_t>(capturedWidth)*capturedHeight*4);
+                for(UINT y=0;y<capturedHeight;++y)
+                    std::memcpy(capturePixels.data()+static_cast<size_t>(y)*capturedWidth*4,data+static_cast<size_t>(y)*f.capturePitch,capturedWidth*4);
+                const D3D12_RANGE none{0,0};
+                f.capture->Unmap(0,&none);
+                captureFresh=true;
+            }
+        }
 
         // Constants.
         SceneConstants scene{};
@@ -1814,6 +1831,33 @@ namespace MikuMikuDesktopPerch
         D3D12_BOX box{static_cast<UINT>(hit.x),static_cast<UINT>(hit.y),0,static_cast<UINT>(hit.x)+1,static_cast<UINT>(hit.y)+1,1};
         commandList->CopyTextureRegion(&dst,0,0,0,&src,&box);
 
+        // The whole frame too while visiting (SetCapture): read once this slot comes round again.
+        if(captureOn)
+        {
+            const UINT pitch=(windowWidth*4+255)&~255u;
+            const UINT64 size=static_cast<UINT64>(pitch)*windowHeight;
+            if(size>f.captureCapacity)
+            {
+                f.capture.Reset();
+                f.captureCapacity=0;
+                auto heap=HeapProperties(D3D12_HEAP_TYPE_READBACK);
+                auto desc=BufferDesc(size+size/4);
+                if(SUCCEEDED(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&f.capture))))
+                    f.captureCapacity=size+size/4;
+            }
+            if(f.capture)
+            {
+                D3D12_TEXTURE_COPY_LOCATION whole{};
+                whole.pResource=f.capture.Get();
+                whole.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                whole.PlacedFootprint.Footprint={ColorFormat,windowWidth,windowHeight,1,pitch};
+                const D3D12_BOX all{0,0,0,windowWidth,windowHeight,1};
+                commandList->CopyTextureRegion(&whole,0,0,0,&src,&all);
+                f.captureWidth=windowWidth;f.captureHeight=windowHeight;f.capturePitch=pitch;
+                f.captured=true;
+            }
+        }
+
         auto toPresent=Transition(backBuffer,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_PRESENT);
         commandList->ResourceBarrier(1,&toPresent);
         commandList->Close();
@@ -1887,6 +1931,15 @@ namespace MikuMikuDesktopPerch
         pixels.resize(static_cast<size_t>(width)*height*4);
         for(UINT y=0;y<height;++y)std::memcpy(pixels.data()+static_cast<size_t>(y)*width*4,data+static_cast<size_t>(y)*pitch,width*4);
         readback->Unmap(0,nullptr);
+        return true;
+    }
+
+    bool MascotRenderer::TakeCapture(std::vector<std::uint8_t>& pixels,UINT& w,UINT& h)
+    {
+        if(!captureFresh)return false;
+        captureFresh=false;
+        pixels.swap(capturePixels);
+        w=capturedWidth;h=capturedHeight;
         return true;
     }
 

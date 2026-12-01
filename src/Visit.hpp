@@ -1,0 +1,112 @@
+#pragma once
+#include <windows.h>
+#include <atomic>
+#include <cstdint>
+#include <deque>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace MikuMikuDesktopPerch::Visit
+{
+    // Visiting (a prototype): two people's characters stand on both desktops' floor lines,
+    // each drawn by its own owner. Only finished pictures travel, never the model: each side
+    // sends its character's frame with where her feet and head are in it, how many pixels a
+    // metre is in it, and where she stands on the floor (metres from the screen's left edge).
+    // The other side draws the picture at its own pixels a metre, feet on its floor line, so
+    // both screens keep the same distance between the two and the same heights.
+
+    // One picture of a character, as sent.
+    struct Picture
+    {
+        std::vector<std::uint8_t> pixels;   // premultiplied BGRA rows, width*4 bytes each
+        int width=0,height=0;
+        float feetX=0,feetY=0;    // the ground point under her, in the picture's pixels
+        float headX=0,headY=0;    // just above her head (where a bubble's tail points)
+        float pixelsPerMetre=1;   // in the picture
+        float x=0;                // the feet's place on the floor, metres from the screen's left edge
+        std::uint32_t number=0;
+    };
+
+    // Shrinks a picture so it is at most maxHeight pixels high (its marks and scale with it).
+    void Shrink(Picture& p,int maxHeight);
+
+    enum class Status {Off,Listening,Connecting,Connected,Closed};
+
+    // The connection: TCP for now (one side listens, the other joins it), on a thread of its
+    // own. Pictures are sent newest first: one not yet on its way is replaced by a newer one,
+    // so a slow line drops frames rather than falling behind.
+    class Link
+    {
+    public:
+        Link()=default;
+        ~Link();
+        Link(const Link&)=delete;
+        Link& operator=(const Link&)=delete;
+
+        // where: a port (every network of this computer) or 127.0.0.1:port (this computer only).
+        bool Listen(const std::wstring& where,const std::wstring& name,std::wstring& error);
+        // address: host or host:port (DefaultPort when none).
+        bool Join(const std::wstring& address,const std::wstring& name,std::wstring& error);
+        void Close();
+
+        Status State() const {return status.load();}
+        std::wstring Problem() const;     // why it closed, if it did not close by itself
+        std::wstring PeerName() const;    // the other character's name, once said
+        std::wstring Where() const;       // the address listened on or joined
+
+        void SendPicture(const Picture& picture);
+        void SendChat(const std::wstring& text);
+        bool TakePicture(Picture& picture);           // the newest received since last asked
+        std::vector<std::wstring> TakeChats();        // lines said since last asked
+
+        struct Counts {std::uint64_t sentBytes=0,receivedBytes=0;std::uint32_t sentPictures=0,receivedPictures=0,droppedPictures=0;};
+        Counts Totals() const;
+
+        static constexpr unsigned short DefaultPort=50505;
+
+    private:
+        void Run(std::uintptr_t listener,std::uintptr_t joined);   // SOCKETs (winsock2.h stays out of here)
+        void Fail(const std::wstring& why);
+        bool Handle(std::uint8_t type,const std::uint8_t* data,size_t size);
+
+        std::thread thread;
+        std::atomic<Status> status{Status::Off};
+        std::atomic<bool> stop{false};
+        mutable std::mutex lock;
+        std::wstring problem,peerName,ownName,where;
+        std::vector<std::uint8_t> pendingPicture;          // packed, not yet started
+        std::deque<std::vector<std::uint8_t>> pendingOther;   // chats and the like, in order
+        std::optional<Picture> received;
+        std::vector<std::wstring> chats;
+        Counts counts;
+    };
+
+    // The other character on this desktop: a layered window that clicks pass through, showing
+    // her picture scaled, its feet at a screen point.
+    class Shown
+    {
+    public:
+        ~Shown();
+        // scale: this screen's pixels a metre over the picture's.
+        void Show(const Picture& picture,POINT feet,float scale);
+        void Hide();
+        bool Visible() const {return visible;}
+        HWND Handle() const {return window;}
+        RECT Rect() const {return rect;}       // where it was last drawn (screen)
+        POINT Head() const {return head;}      // above her head, screen
+        void KeepOnTop();
+
+    private:
+        HWND window=nullptr;
+        bool visible=false;
+        RECT rect{};
+        POINT head{};
+        HBITMAP bitmap=nullptr;
+        HDC memory=nullptr;
+        void* bits=nullptr;
+        int bitmapWidth=0,bitmapHeight=0;
+    };
+}

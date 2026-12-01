@@ -209,6 +209,11 @@ namespace MikuMikuDesktopPerch
         bool SaveLastFrame(const std::wstring& path);
         // The frame just rendered, read back: premultiplied BGRA rows, width*4 bytes each.
         bool ReadLastFrame(std::vector<std::uint8_t>& pixels,UINT& width,UINT& height);
+        // Visiting: while on, each frame drawn is also copied out without waiting for the GPU;
+        // TakeCapture gives the newest copy finished since the last call (premultiplied BGRA
+        // rows, width*4 bytes each), false when none is new.
+        void SetCapture(bool on){captureOn=on;}
+        bool TakeCapture(std::vector<std::uint8_t>& pixels,UINT& width,UINT& height);
 
     private:
         static constexpr UINT FrameCount=2;
@@ -223,6 +228,11 @@ namespace MikuMikuDesktopPerch
             Microsoft::WRL::ComPtr<ID3D12Resource> upload;   // persistently mapped: CBs, bones, dynamic VB
             std::uint8_t* mapped=nullptr;
             Microsoft::WRL::ComPtr<ID3D12Resource> readback; // 1 pixel for click-through hit testing
+            // SetCapture's copy of the whole frame (made on first use, grown as needed).
+            Microsoft::WRL::ComPtr<ID3D12Resource> capture;
+            UINT64 captureCapacity=0;
+            UINT captureWidth=0,captureHeight=0,capturePitch=0;
+            bool captured=false;   // a copy was recorded with this slot's last frame
             UINT64 fenceValue=0;
             std::uint64_t dynamicRevision=0;
             POINT hitPoint{-1,-1};
@@ -254,6 +264,9 @@ namespace MikuMikuDesktopPerch
         HWND hwnd=nullptr;
         unsigned width=0,height=0;                 // drawn area, at the top left of the buffers
         unsigned windowWidth=0,windowHeight=0;     // the window's size (the back buffer's drawn area)
+        bool captureOn=false,captureFresh=false;   // SetCapture, and a copy not yet taken
+        std::vector<std::uint8_t> capturePixels;
+        UINT capturedWidth=0,capturedHeight=0;
         float resolutionScale=1;
         unsigned bufferWidth=0,bufferHeight=0;     // allocated size of the drawing targets (>= width, height)
         unsigned swapWidth=0,swapHeight=0;         // allocated size of the back buffers (>= windowWidth, windowHeight)
