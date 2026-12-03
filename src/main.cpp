@@ -421,7 +421,9 @@ namespace
     constexpr std::uint8_t GamePageOne=7;
     constexpr std::uint8_t GameOldMaid=8;
     constexpr std::uint8_t GameHanafuda=9;
-    constexpr std::uint8_t VisitCardGames[]={GamePoker,GameGinRummy,GamePageOne,GameOldMaid,GameHanafuda};
+    constexpr std::uint8_t GameForts=10;
+    constexpr std::uint8_t GameMahjong=11;
+    constexpr std::uint8_t VisitCardGames[]={GamePoker,GameGinRummy,GamePageOne,GameOldMaid,GameHanafuda,GameForts,GameMahjong};
     std::wstring GameTitle(std::uint8_t game);
     bool GameBusy();
     struct VisitState
@@ -6093,6 +6095,8 @@ namespace
         case GameGomoku:return T(L"五目並べ",L"Gomoku");
         case GameShogi:return T(L"将棋",L"Shogi");
         case GameChess:return T(L"チェス",L"Chess");
+        case GameMahjong:return T(L"麻雀（二人打ち）",L"Mahjong (two players)");
+        case GameForts:return T(L"三つの砦",L"Three Forts");
         case GameHanafuda:return T(L"花札（こいこい）",L"Hanafuda (koi-koi)");
         case GameOldMaid:return T(L"ババ抜き",L"Old Maid");
         case GamePageOne:return T(L"ページワン",L"Page One");
@@ -6108,6 +6112,8 @@ namespace
         if(name==L"gomoku")return GameGomoku;
         if(name==L"shogi")return GameShogi;
         if(name==L"chess")return GameChess;
+        if(name==L"mahjong")return GameMahjong;
+        if(name==L"forts")return GameForts;
         if(name==L"hanafuda")return GameHanafuda;
         if(name==L"oldmaid")return GameOldMaid;
         if(name==L"pageone")return GamePageOne;
@@ -6279,6 +6285,8 @@ namespace
         case GameGomoku:{GomokuOpponent them;fill(them);ShowGomokuWindow(me.hwnd,them,onEnd);break;}
         case GameShogi:{ShogiOpponent them;fill(them);ShowShogiWindow(me.hwnd,them,onEnd);break;}
         case GameChess:{ChessOpponent them;fill(them);ShowChessWindow(me.hwnd,them,onEnd);break;}
+        case GameMahjong:{MahjongOpponent them;fill(them);ShowMahjongWindow(me.hwnd,them,onEnd);break;}
+        case GameForts:{FortsOpponent them;fill(them);ShowFortsWindow(me.hwnd,them,onEnd);break;}
         case GameHanafuda:{HanafudaOpponent them;fill(them);ShowHanafudaWindow(me.hwnd,them,onEnd);break;}
         case GameOldMaid:{OldMaidOpponent them;fill(them);ShowOldMaidWindow(me.hwnd,them,onEnd);break;}
         case GamePageOne:{PageOneOpponent them;fill(them);ShowPageOneWindow(me.hwnd,them,onEnd);break;}
@@ -6295,6 +6303,8 @@ namespace
         GomokuRemoteGone(why);
         ShogiRemoteGone(why);
         ChessRemoteGone(why);
+        MahjongRemoteGone(why);
+        FortsRemoteGone(why);
         HanafudaRemoteGone(why);
         OldMaidRemoteGone(why);
         PageOneRemoteGone(why);
@@ -6369,6 +6379,8 @@ namespace
                     if(visit.game==GameGomoku)GomokuRemoteMove(move);
                     else if(visit.game==GameShogi)ShogiRemoteMove(move);
                     else if(visit.game==GameChess)ChessRemoteMove(move);
+                    else if(visit.game==GameMahjong)MahjongRemoteMove(move);
+                    else if(visit.game==GameForts)FortsRemoteMove(move);
                     else if(visit.game==GameHanafuda)HanafudaRemoteMove(move);
                     else if(visit.game==GameOldMaid)OldMaidRemoteMove(move);
                     else if(visit.game==GamePageOne)PageOneRemoteMove(move);
@@ -6381,6 +6393,8 @@ namespace
                 else if(visit.game==GameGomoku)GomokuRemoteAgain();
                 else if(visit.game==GameShogi)ShogiRemoteAgain();
                 else if(visit.game==GameChess)ChessRemoteAgain();
+                else if(visit.game==GameMahjong)MahjongRemoteAgain();
+                else if(visit.game==GameForts)FortsRemoteAgain();
                 else if(visit.game==GameHanafuda)HanafudaRemoteAgain();
                 else if(visit.game==GameOldMaid)OldMaidRemoteAgain();
                 else if(visit.game==GamePageOne)PageOneRemoteAgain();
@@ -10021,8 +10035,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
                         fwprintf(info,L"visit motion per tick: 10%% %.2f, 25%% %.2f, 50%% %.2f, 75%% %.2f, 90%% %.2f, 99%% %.2f\n",at(0.1),at(0.25),at(0.5),at(0.75),at(0.9),at(0.99));
                     }
                     fwprintf(info,L"visit safety: code %s, %d of hers passed over, %d frames she was taken down while the line was up\n",visit.link->Code().c_str(),visit.refused,visit.hiddenFrames);
-                    fwprintf(info,L"visit games: Reversi results (ours-theirs) %s; gomoku %s, shogi %s, chess %s, poker %s, ginrummy %s, pageone %s, oldmaid %s, hanafuda %s (W/L/D ours); board open %d; their face %d px\n",
-                             OthelloRemoteResults().c_str(),GomokuRemoteResults().c_str(),ShogiRemoteResults().c_str(),ChessRemoteResults().c_str(),PokerRemoteResults().c_str(),GinRummyRemoteResults().c_str(),PageOneRemoteResults().c_str(),OldMaidRemoteResults().c_str(),HanafudaRemoteResults().c_str(),visit.gameOpen?1:0,
+                    fwprintf(info,L"visit games: Reversi results (ours-theirs) %s; gomoku %s, shogi %s, chess %s, poker %s, ginrummy %s, pageone %s, oldmaid %s, hanafuda %s, forts %s, mahjong %s (W/L/D ours); board open %d; their face %d px\n",
+                             OthelloRemoteResults().c_str(),GomokuRemoteResults().c_str(),ShogiRemoteResults().c_str(),ChessRemoteResults().c_str(),PokerRemoteResults().c_str(),GinRummyRemoteResults().c_str(),PageOneRemoteResults().c_str(),OldMaidRemoteResults().c_str(),HanafudaRemoteResults().c_str(),FortsRemoteResults().c_str(),MahjongRemoteResults().c_str(),visit.gameOpen?1:0,
                              [](){std::vector<std::uint8_t> f;int side=0;return visit.link->PeerFace(f,side)?side:0;}());
                     fwprintf(info,L"visit floor: ours half %.2f m, theirs half %.2f m, shared half %.2f m; walked back %d times\n",
                              (WorkAreaOfWindow(m).right-WorkAreaOfWindow(m).left)*0.5/(m.pixelsPerUnit/0.08),visit.last.floorHalf,visit.floorHalf,visit.walkedBack);

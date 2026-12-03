@@ -21,15 +21,18 @@ namespace MikuMikuDesktopPerch::Mahjong
         int Total(const Counts& c){int n=0;for(int v:c)n+=v;return n;}
     }
 
-    void Table::NewGame(std::uint32_t seed,double carefully)
+    void Table::NewGame(std::uint32_t seed,double carefully,bool swapped,bool playedRemotely)
     {
-        rng.seed(seed);
+        rng.seed(seed^0x5bd1e995u);
+        tiles.seed(seed);
+        remote=playedRemotely;
         care=std::clamp(carefully,0.0,1.0);
         seats={};
         for(Seat& s:seats)s.points=StartPoints;
         honba=sticks=0;
         round=1;
-        dealer=std::uniform_int_distribution<int>(0,1)(rng);
+        dealer=std::uniform_int_distribution<int>(0,1)(tiles);
+        if(swapped)dealer=Other(dealer);
         Deal();
     }
 
@@ -45,18 +48,20 @@ namespace MikuMikuDesktopPerch::Mahjong
         dora.clear();
         indicatorRed={};
         dora.push_back(DrawIndicator());
-        for(Seat& s:seats)
+        // The dealer's hand first (so both sides of a visit's game deal alike).
+        for(int who:{dealer,Other(dealer)})
         {
+            Seat& s=seats[who];
             for(int i=0;i<13;++i)
             {
                 bool red=false;
-                const int k=unseen.Draw(rng,&red);
+                const int k=unseen.Draw(tiles,&red);
                 s.hand.push_back({k,red});
             }
             std::sort(s.hand.begin(),s.hand.end(),Before);
         }
         wall=2*DrawsEach;
-        calledYet=rinshan=herDrawn=false;
+        calledYet=rinshan=herDrawn=herCall=false;
         planned=-1;
         ended=RoundEnd{};
         callJa=callEn=L"";
@@ -67,7 +72,7 @@ namespace MikuMikuDesktopPerch::Mahjong
     int Table::DrawIndicator()
     {
         bool red=false;
-        const int k=unseen.Draw(rng,&red);
+        const int k=unseen.Draw(tiles,&red);
         if(red)++indicatorRed[Suit(k)];
         return k;
     }
@@ -236,10 +241,15 @@ namespace MikuMikuDesktopPerch::Mahjong
 
     std::vector<int> Table::KanKinds() const
     {
+        return phase==Phase::YourTurn?KanKindsFor(You):std::vector<int>{};
+    }
+
+    std::vector<int> Table::KanKindsFor(int who) const
+    {
         std::vector<int> out;
-        const Seat& me=seats[You];
-        if(phase!=Phase::YourTurn||!me.hasDrawn||me.riichi||wall<1)return out;
-        const Counts c=CountsOf(You,true);
+        const Seat& me=seats[who];
+        if(!me.hasDrawn||me.riichi||wall<1)return out;
+        const Counts c=CountsOf(who,true);
         for(int k=0;k<Kinds;++k)if(c[k]==4)out.push_back(k);
         for(const Meld& m:me.melds)if(m.kind==MeldKind::Pon&&c[m.tile]>0)out.push_back(m.tile);
         return out;
@@ -247,14 +257,19 @@ namespace MikuMikuDesktopPerch::Mahjong
 
     bool Table::CanPon() const
     {
-        if(phase!=Phase::YourCall||seats[You].riichi||wall<1)return false;
-        return CountsOf(You,false)[seats[Her].river.back().piece.kind]>=2;
+        return phase==Phase::YourCall&&CanCallFor(You,2);
     }
 
     bool Table::CanOpenKan() const
     {
-        if(phase!=Phase::YourCall||seats[You].riichi||wall<1)return false;
-        return CountsOf(You,false)[seats[Her].river.back().piece.kind]>=3;
+        return phase==Phase::YourCall&&CanCallFor(You,3);
+    }
+
+    bool Table::CanCallFor(int who,int need) const
+    {
+        const Seat& other=seats[Other(who)];
+        if(seats[who].riichi||wall<1||other.river.empty()||other.river.back().taken)return false;
+        return CountsOf(who,false)[other.river.back().piece.kind]>=need;
     }
 
     void Table::Draw(int who)
@@ -263,7 +278,7 @@ namespace MikuMikuDesktopPerch::Mahjong
         --wall;
         Seat& me=seats[who];
         bool red=false;
-        const int k=unseen.Draw(rng,&red);
+        const int k=unseen.Draw(tiles,&red);
         me.drawn={k,red};
         me.hasDrawn=true;
         ++me.draws;
@@ -281,7 +296,7 @@ namespace MikuMikuDesktopPerch::Mahjong
         --wall;
         Seat& me=seats[who];
         bool red=false;
-        const int k=unseen.Draw(rng,&red);
+        const int k=unseen.Draw(tiles,&red);
         me.drawn={k,red};
         me.hasDrawn=true;
         rinshan=true;
@@ -299,6 +314,8 @@ namespace MikuMikuDesktopPerch::Mahjong
             const std::vector<int> can=RiichiDiscards();
             if(std::find(can.begin(),can.end(),index)==can.end())return;
         }
+        const Piece tile=index==n?me.drawn:me.hand[static_cast<size_t>(index)];
+        Tell(1,tile.kind,tile.red,index==n,riichi);
         DiscardFor(You,index,riichi);
     }
 
@@ -335,7 +352,17 @@ namespace MikuMikuDesktopPerch::Mahjong
         {
             phase=Phase::YourCall;
             if(CanRon()||CanPon()||CanOpenKan())return;
-            Pass();
+            PassYou();
+            return;
+        }
+        // Played remotely: her answer comes from the other side when she could call (as there,
+        // where you are asked only then), else she lets it go.
+        if(remote)
+        {
+            phase=Phase::HerTurn;
+            herDrawn=false;
+            if(CanRonFor(Her)||CanCallFor(Her,2)){herCall=true;return;}
+            PlayHers(7);
             return;
         }
         // Her answer to your discard: a ron whenever she can, else perhaps a pon.
@@ -356,6 +383,12 @@ namespace MikuMikuDesktopPerch::Mahjong
     void Table::Pass()
     {
         if(phase!=Phase::YourCall)return;
+        Tell(7);
+        PassYou();
+    }
+
+    void Table::PassYou()
+    {
         Seat& me=seats[You];
         const int kind=seats[Her].river.back().piece.kind;
         const std::vector<int> waits=Waits();
@@ -385,12 +418,15 @@ namespace MikuMikuDesktopPerch::Mahjong
 
     void Table::Ron()
     {
-        if(CanRon())RonFor(You);
+        if(!CanRon())return;
+        Tell(4);
+        RonFor(You);
     }
 
     void Table::Tsumo()
     {
         if(!CanTsumo())return;
+        Tell(2);
         Seat& me=seats[You];
         Situation s=SituationOf(You,true);
         s.red=RedOf(You,true);
@@ -425,14 +461,22 @@ namespace MikuMikuDesktopPerch::Mahjong
 
     void Table::Pon()
     {
-        if(CanPon())PonFor(You);
+        if(!CanPon())return;
+        Tell(5);
+        PonFor(You);
     }
 
     void Table::OpenKan()
     {
         if(!CanOpenKan())return;
-        Seat& me=seats[You];
-        RiverTile& taken=seats[Her].river.back();
+        Tell(6);
+        OpenKanFor(You);
+    }
+
+    void Table::OpenKanFor(int who)
+    {
+        Seat& me=seats[who];
+        RiverTile& taken=seats[Other(who)].river.back();
         taken.taken=true;
         int red=taken.piece.red,removed=0;
         for(size_t i=0;i<me.hand.size()&&removed<3;)
@@ -442,14 +486,21 @@ namespace MikuMikuDesktopPerch::Mahjong
         }
         me.melds.push_back({MeldKind::Kan,taken.piece.kind});
         me.meldRed+=red;
-        KanDraw(You);
+        if(who==Her)HerSays(L"カン",L"Kan");
+        KanDraw(who);
     }
 
     void Table::Kan(int kind)
     {
         const std::vector<int> can=KanKinds();
         if(std::find(can.begin(),can.end(),kind)==can.end())return;
-        Seat& me=seats[You];
+        Tell(3,kind);
+        KanFor(You,kind);
+    }
+
+    void Table::KanFor(int who,int kind)
+    {
+        Seat& me=seats[who];
         me.hand.push_back(me.drawn);
         me.hasDrawn=false;
         auto added=std::find_if(me.melds.begin(),me.melds.end(),[&](const Meld& m){return m.kind==MeldKind::Pon&&m.tile==kind;});
@@ -464,16 +515,18 @@ namespace MikuMikuDesktopPerch::Mahjong
         else me.melds.push_back({MeldKind::ClosedKan,kind});
         me.meldRed+=red;
         std::sort(me.hand.begin(),me.hand.end(),Before);
-        KanDraw(You);
+        if(who==Her)HerSays(L"カン",L"Kan");
+        KanDraw(who);
     }
 
     void Table::Step()
     {
         if(phase!=Phase::HerTurn)return;
+        if(remote&&(herDrawn||herCall))return;   // (PlayHers)
         if(!herDrawn)
         {
             Draw(Her);
-            if(phase==Phase::HerTurn&&CanTsumoFor(Her))
+            if(!remote&&phase==Phase::HerTurn&&CanTsumoFor(Her))
             {
                 Seat& her=seats[Her];
                 Situation s=SituationOf(Her,true);
@@ -489,7 +542,7 @@ namespace MikuMikuDesktopPerch::Mahjong
 
     int Table::HerNextDiscard()
     {
-        if(phase!=Phase::HerTurn||!herDrawn)return -1;
+        if(phase!=Phase::HerTurn||!herDrawn||remote)return -1;
         if(planned<0){plannedRiichi=false;planned=ChooseDiscard(Her,CareNow(),plannedRiichi);}
         return planned;
     }
@@ -501,6 +554,81 @@ namespace MikuMikuDesktopPerch::Mahjong
         herDrawn=false;
         planned=-1;
         DiscardFor(Her,index,riichi);
+    }
+
+    bool Table::PlayHers(int what,int kind,bool red,bool drawn,bool riichi)
+    {
+        if(!remote||phase!=Phase::HerTurn)return false;
+        Seat& her=seats[Her];
+        if(herCall)
+        {
+            // Her answer to your discard.
+            const Piece tile=seats[You].river.back().piece;
+            switch(what)
+            {
+            case 4:if(!CanRonFor(Her))return false;herCall=false;RonFor(Her);return true;
+            case 5:if(!CanCallFor(Her,2))return false;herCall=false;PonFor(Her);return true;
+            case 6:if(!CanCallFor(Her,3))return false;herCall=false;OpenKanFor(Her);return true;
+            case 7:break;
+            default:return false;
+            }
+            herCall=false;
+            (void)tile;
+        }
+        if(what==7)
+        {
+            // Let go: as for you in Pass.
+            const int k=seats[You].river.back().piece.kind;
+            const std::vector<int> waits=Mahjong::Waits(CountsOf(Her,false));
+            if(std::find(waits.begin(),waits.end(),k)!=waits.end())
+            {
+                her.passedWin=true;
+                if(her.riichi)her.passedInRiichi=true;
+            }
+            if(her.riichi)her.passedAfterRiichi.push_back(k);
+            phase=Phase::HerTurn;
+            herDrawn=false;
+            return true;
+        }
+        if(!herDrawn)return false;
+        switch(what)
+        {
+        case 1:
+        {
+            const int n=static_cast<int>(her.hand.size());
+            int index=-1;
+            if(drawn){if(her.hasDrawn&&her.drawn.kind==kind&&her.drawn.red==red)index=n;}
+            else for(int i=0;i<n;++i)if(her.hand[static_cast<size_t>(i)].kind==kind&&her.hand[static_cast<size_t>(i)].red==red){index=i;break;}
+            if(index<0||(her.riichi&&index!=n))return false;
+            if(riichi)
+            {
+                const std::vector<int> can=RiichiDiscardsFor(Her);
+                if(std::find(can.begin(),can.end(),index)==can.end())return false;
+            }
+            herDrawn=false;
+            planned=-1;
+            DiscardFor(Her,index,riichi);
+            return true;
+        }
+        case 2:
+        {
+            if(!CanTsumoFor(Her))return false;
+            Situation s=SituationOf(Her,true);
+            s.red=RedOf(Her,true);
+            std::vector<Piece> shown=her.hand;
+            shown.push_back(her.drawn);
+            Win(Her,true,CountsOf(Her,true),her.melds,her.drawn.kind,s,shown);
+            return true;
+        }
+        case 3:
+        {
+            const std::vector<int> can=KanKindsFor(Her);
+            if(std::find(can.begin(),can.end(),kind)==can.end())return false;
+            KanFor(Her,kind);
+            return true;
+        }
+        }
+        return false;
     }
 
     void Table::PlayForYou()

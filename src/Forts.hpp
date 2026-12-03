@@ -148,7 +148,11 @@ namespace MikuMikuDesktopPerch::Forts
     public:
         // level: how hard she plays (Levels-1: her best). Style 0 for you is always at her best.
         // yourCards: the cards of your deck, when not the whole of it.
-        void NewGame(std::uint32_t seed,int yourDeck,int herDeck,int level=Levels-1,int first=You,const std::vector<int>* yourCards=nullptr);
+        // A game over the visit link: herCards her deck when not the whole of it; swapped: the two
+        // seats the other way round (the other side deals from the same seed, its "you" her
+        // here); remote: her turns are played by someone else, and neither side shows an aim.
+        void NewGame(std::uint32_t seed,int yourDeck,int herDeck,int level=Levels-1,int first=You,const std::vector<int>* yourCards=nullptr,
+                     const std::vector<int>* herCards=nullptr,bool swapped=false,bool remote=false);
 
         Phase Now() const;
         const State& Board() const {return state;}
@@ -159,6 +163,9 @@ namespace MikuMikuDesktopPerch::Forts
 
         // Yours: which cards of your hand to change (a bit each), once, at the start.
         void Redraw(unsigned mask);
+        // Both changes at once, hers chosen by someone else (a game over the visit link). False
+        // when a mask names a card not in the hand.
+        bool RedrawBoth(unsigned yours,unsigned hers);
         unsigned SuggestRedraw(int who) const;
         std::vector<Action> Actions() const {return Legal(state);}
         void Do(const Action& action);
@@ -185,12 +192,15 @@ namespace MikuMikuDesktopPerch::Forts
         std::array<int,2> deckKind{};
         std::vector<Event> events;
         std::mt19937 rng,think;
+        std::array<std::mt19937,2> shuffles;   // each seat's deck (alike on both sides of a visit's game)
+        bool remote=false;
         int level=Levels-1;
         int first=You,shownAim=-1,looseTurn=-1;
         bool looseNow=false,clumsyNow=false,redrawDone=false,planDone=false;
         std::vector<Action> plan;
 
         void TakeDrawn();
+        void Change(int who,unsigned bits);
         void DrawTo(int who,int count);
         double CareNow() const;
         void AfterHerTurn(int who);

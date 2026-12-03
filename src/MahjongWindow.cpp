@@ -60,6 +60,7 @@ namespace MikuMikuDesktopPerch
             MahjongOpponent her;
             std::unique_ptr<Bitmap> face;
             std::function<void()> onEnd;
+            GameRemoteState remote;   // playing someone else (her.remote.on)
             Mahjong::Table table;
             int lost=0;   // games you lost in a row
             bool gameOverTold=false;   // this game's end told (MahjongOpponent::onGameOver)
@@ -1278,7 +1279,7 @@ namespace MikuMikuDesktopPerch
             state.voice.Stop();
             if(state.her.model)state.her.model->SetSolids({});
             // Stopped before the game's end: a word on that, back on the desktop.
-            if(state.afterword.empty()&&state.seen.started&&state.table.Now()!=Phase::GameOver)
+            if(!state.her.remote.on&&state.afterword.empty()&&state.seen.started&&state.table.Now()!=Phase::GameOver)
             {
                 const auto& t=state.table;
                 state.afterword=Fmt(T(L"いま、話し相手と麻雀を打っていたが、対局の途中でやめてデスクトップに戻ってきたところ（あなた{0}点、相手{1}点だった）。そのことを話し相手にひと言（1〜2文）",
@@ -1293,11 +1294,29 @@ namespace MikuMikuDesktopPerch
 
         void Prefetch();
 
+        // Ours to them (playing someone else).
+        void Send(std::initializer_list<std::uint8_t> bytes)
+        {
+            if(state.her.remote.on&&state.her.remote.sendMove)state.her.remote.sendMove(std::vector<std::uint8_t>(bytes));
+        }
+
         void NewGame()
         {
             state.gameOverTold=false;
             std::random_device device;
-            state.table.NewGame(device(),std::max(LeastCare,Care-LessPerBond*state.her.bond-LessPerLoss*state.lost));
+            if(state.her.remote.on)
+            {
+                state.table.NewGame(GameRemoteState::SeedFor(state.her.remote.seed,state.remote.games),1,state.her.remote.swapped,true);
+                // Each move of ours to them as it is made: what, the tile, red, the drawn one, riichi.
+                state.table.onYours=[](int what,int kind,bool red,bool drawn,bool riichi){
+                    Send({static_cast<std::uint8_t>(what),static_cast<std::uint8_t>(kind),static_cast<std::uint8_t>(red),static_cast<std::uint8_t>(drawn),static_cast<std::uint8_t>(riichi)});
+                };
+            }
+            else
+            {
+                state.table.onYours=nullptr;
+                state.table.NewGame(device(),std::max(LeastCare,Care-LessPerBond*state.her.bond-LessPerLoss*state.lost));
+            }
             state.callsSeen=state.table.HerCalls();
             state.selected=-1;
             state.riichiMode=state.confirmQuit=false;
@@ -1310,7 +1329,8 @@ namespace MikuMikuDesktopPerch
             state.words.text.clear();
             state.afterword.clear();
             state.afterwordLine.clear();
-            Prefetch();
+            state.remote.NewGame(GetTickCount64());
+            if(!state.her.remote.on)Prefetch();
         }
 
         // After a move of yours: her turn waits a moment.
@@ -1380,6 +1400,16 @@ namespace MikuMikuDesktopPerch
         void Continue()
         {
             auto& t=state.table;
+            if(state.remote.gone){Finish();return;}
+            if(state.her.remote.on&&t.Now()==Phase::GameOver)
+            {
+                // The next game starts once both have asked for it.
+                if(!state.remote.ownAgain&&state.her.remote.sendAgain)state.her.remote.sendAgain();
+                state.remote.ownAgain=true;
+                if(state.remote.theirAgain)NewGame();
+                InvalidateRect(state.window,nullptr,FALSE);
+                return;
+            }
             if(t.Now()==Phase::RoundOver&&!Waiting()){t.NextRound();state.nextAt=GetTickCount64()+HerDrawWait;state.selected=-1;}
             else if(t.Now()==Phase::GameOver)
             {
@@ -1460,6 +1490,7 @@ namespace MikuMikuDesktopPerch
         // says otherwise).
         void Say(const wchar_t* name,int weight=2,double chance=1)
         {
+            if(state.her.remote.on)return;   // someone else, not her
             if(!state.lines.Roll(name,chance,state.sparkRandom))return;
             GameLine line;
             if(state.lines.Pick(name,state.words.recent,state.sparkRandom,line))SayLine(line,weight);
@@ -1477,6 +1508,7 @@ namespace MikuMikuDesktopPerch
         void Happened(int weight,const std::wstring& facts,const wchar_t* scene,
                       const std::wstring& seen,const std::vector<std::wstring>& theirs)
         {
+            if(state.her.remote.on)return;   // someone else, not her
             auto& t=state.table;
             const auto& you=t.Of(Mahjong::You);
             const auto& her=t.Of(Mahjong::Her);
@@ -1603,12 +1635,55 @@ namespace MikuMikuDesktopPerch
             seen.over=over;
         }
 
+        // ---- Playing someone else (her.remote) ----
+
+        void Do(const Button& b);
+        void DiscardAt(int index);
+
+        // Returns the parts to draw again.
+        int TickRemote(ULONGLONG now)
+        {
+            auto& t=state.table;
+            auto& r=state.remote;
+            int parts=0;
+            // Their move, once her turn has come to it (after her draw, or with your discard to answer).
+            if(now>=state.nextAt&&!r.moves.empty()&&!r.gone&&t.Now()==Phase::HerTurn&&(t.HerTurnDrawn()||t.HerCallAwaited()))
+            {
+                const auto m=r.moves.front();
+                r.moves.pop_front();
+                if(m.size()!=5||m[1]>=Mahjong::Kinds||!t.PlayHers(m[0],m[1],m[2]!=0,m[3]!=0,m[4]!=0))
+                {
+                    r.gone=true;
+                    r.note=T(L"手が相手と食い違いました。対局を終えます。",L"The two tables no longer agree: the game ends here.");
+                }
+                state.nextAt=now+(t.Now()==Phase::RoundOver?(state.renderer&&!t.Ended().draw?EndWait3D:EndWait):150);
+                parts=Everything;
+            }
+            if(state.her.remote.autoplay&&now>=r.autoAt&&!r.gone&&!Waiting())
+            {
+                r.autoAt=now+300;
+                if(t.Now()==Phase::YourTurn||t.Now()==Phase::YourCall){t.PlayForYou();Moved(0);parts=Everything;}
+                else if(t.Now()==Phase::RoundOver){Continue();parts=Everything;}
+                else if(t.Now()==Phase::GameOver&&!r.ownAgain){Continue();parts=Everything;}
+            }
+            if(t.Now()==Phase::GameOver&&!r.resultTold)
+            {
+                r.resultTold=true;
+                const int you=t.Of(Mahjong::You).points,her=t.Of(Mahjong::Her).points;
+                const int w=you>her?0:you<her?1:-1;
+                r.results+=w==0?L"W":w==1?L"L":L"D";
+                if(state.her.remote.onResult)state.her.remote.onResult(w);
+            }
+            return parts;
+        }
+
         void Tick()
         {
             auto& t=state.table;
             const ULONGLONG now=GetTickCount64();
             int parts=0;
             if(Dealing())state.nextAt=std::max(state.nextAt,now+100);   // play waits for the deal
+            if(state.her.remote.on)parts|=TickRemote(now);
             if(t.HerCalls()!=state.callsSeen)
             {
                 state.callsSeen=t.HerCalls();
@@ -1624,7 +1699,7 @@ namespace MikuMikuDesktopPerch
             if(now>=state.nextAt)
             {
                 const auto& you=t.Of(Mahjong::You);
-                if(t.Now()==Phase::HerTurn)
+                if(t.Now()==Phase::HerTurn&&!(state.her.remote.on&&(t.HerTurnDrawn()||t.HerCallAwaited())))
                 {
                     t.Step();
                     state.nextAt=now+(t.Now()==Phase::HerTurn?(state.renderer?HerDiscardWait3D:HerDiscardWait):0);
@@ -1667,7 +1742,7 @@ namespace MikuMikuDesktopPerch
             if(t.Now()==Phase::GameOver&&!state.gameOverTold)
             {
                 state.gameOverTold=true;
-                if(state.her.onGameOver)state.her.onGameOver();
+                if(state.her.onGameOver&&!state.her.remote.on)state.her.onGameOver();
             }
         }
 
@@ -1711,6 +1786,14 @@ namespace MikuMikuDesktopPerch
             const float left=box.X+28*s;
             float y=box.Y+20*s;
             const Color gold(255,240,206,120),white(255,240,240,236),soft(255,190,196,190);
+            if(state.remote.gone&&t.Now()!=Phase::GameOver)
+            {
+                // They left (or the line broke) in the middle of a game.
+                Text(g,T(L"対局終了",L"Game ended"),RectF(box.X,y,w,44*s),34*s,gold,true,StringAlignmentCenter,StringAlignmentNear,true);
+                Text(g,state.remote.note,RectF(box.X+20*s,y+90*s,w-40*s,110*s),22*s,white,false,StringAlignmentCenter,StringAlignmentNear,true);
+                Text(g,T(L"Enter／Esc：閉じる",L"Enter / Esc: close"),RectF(box.X,box.GetBottom()-44*s,w,30*s),17*s,soft,false,StringAlignmentCenter);
+                return;
+            }
             if(t.Now()==Phase::GameOver)
             {
                 const int you=t.Of(Mahjong::You).points,her=t.Of(Mahjong::Her).points;
@@ -1722,7 +1805,10 @@ namespace MikuMikuDesktopPerch
                 y+=70*s;
                 if(you<her)Runs(g,{{HerName(),BrushCan(HerName())},{T(L"の勝ち",L" wins")}},RectF(box.X,y,w,48*s),34*s,gold);
                 else Runs(g,{{you>her?T(L"あなたの勝ち！",L"You win!"):T(L"引き分け",L"A tie")}},RectF(box.X,y,w,48*s),34*s,gold);
-                Text(g,T(L"Enter：もう一度　Esc：閉じる",L"Enter: play again   Esc: close"),RectF(box.X,box.GetBottom()-44*s,w,30*s),17*s,soft,false,StringAlignmentCenter);
+                std::wstring hint=T(L"Enter：もう一度　Esc：閉じる",L"Enter: play again   Esc: close");
+                if(state.her.remote.on&&state.remote.ownAgain)hint=Fmt(T(L"{0}を待っています…　Esc：閉じる",L"Waiting for {0}...   Esc: close"),{HerName()});
+                else if(state.her.remote.on&&state.remote.theirAgain)hint=Fmt(T(L"{0}はもう一局を待っています　Enter：もう一局　Esc：閉じる",L"{0} wants another game   Enter: play again   Esc: close"),{HerName()});
+                Text(g,hint,RectF(box.X,box.GetBottom()-44*s,w,30*s),17*s,soft,false,StringAlignmentCenter);
                 return;
             }
             const auto& e=t.Ended();
@@ -1978,7 +2064,7 @@ namespace MikuMikuDesktopPerch
                 }
             }
 
-            if((t.Now()==Phase::RoundOver&&!Waiting())||t.Now()==Phase::GameOver)PaintEnd(g,W,static_cast<float>(ch),s);
+            if((t.Now()==Phase::RoundOver&&!Waiting())||t.Now()==Phase::GameOver||state.remote.gone)PaintEnd(g,W,static_cast<float>(ch),s);
             if(state.confirmQuit)
             {
                 SolidBrush shade(Color(160,0,0,0));
@@ -2043,7 +2129,7 @@ namespace MikuMikuDesktopPerch
                 else if(key=='N'||key==VK_ESCAPE){state.confirmQuit=false;InvalidateRect(state.window,nullptr,FALSE);}
                 return;
             }
-            if(t.Now()==Phase::GameOver)
+            if(t.Now()==Phase::GameOver||state.remote.gone)
             {
                 if(key==VK_RETURN||key==VK_SPACE)Continue();
                 else if(key==VK_ESCAPE)Finish();
@@ -2117,7 +2203,7 @@ namespace MikuMikuDesktopPerch
                     else if(state.quitButtons[1].Contains(x,y)){state.confirmQuit=false;InvalidateRect(state.window,nullptr,FALSE);}
                     return 0;
                 }
-                if(t.Now()==Phase::GameOver||(t.Now()==Phase::RoundOver&&!Waiting())){Continue();return 0;}
+                if(t.Now()==Phase::GameOver||state.remote.gone||(t.Now()==Phase::RoundOver&&!Waiting())){Continue();return 0;}
                 for(const Button& b:state.buttons)if(b.box.Contains(x,y)){Do(b);return 0;}
                 if(PassByClick())return 0;
                 const int at=HandAt(x,y);
@@ -2692,6 +2778,34 @@ namespace MikuMikuDesktopPerch
         return SavePng(sheet,path);
     }
 
+    void MahjongRemoteMove(const std::vector<std::uint8_t>& move)
+    {
+        if(state.window&&state.her.remote.on&&state.remote.moves.size()<64)state.remote.moves.push_back(move);
+    }
+
+    void MahjongRemoteAgain()
+    {
+        if(!state.window||!state.her.remote.on)return;
+        state.remote.theirAgain=true;
+        if(state.remote.ownAgain&&state.table.Now()==Phase::GameOver)NewGame();
+        InvalidateRect(state.window,nullptr,FALSE);
+    }
+
+    void MahjongRemoteGone(const std::wstring& why)
+    {
+        if(!state.window||!state.her.remote.on||state.remote.gone)return;
+        state.remote.gone=true;
+        state.remote.note=why;
+        InvalidateRect(state.window,nullptr,FALSE);
+    }
+
+    std::wstring MahjongRemoteResults()
+    {
+        const auto& t=state.table;
+        return state.remote.results+Fmt(L" [round {0}, points {1}/{2}, phase {3}, wall {4}, rivers {5}/{6}]",{std::to_wstring(t.RoundNumber()),std::to_wstring(t.Of(Mahjong::You).points),std::to_wstring(t.Of(Mahjong::Her).points),
+            std::to_wstring(static_cast<int>(t.Now())),std::to_wstring(t.WallLeft()),std::to_wstring(t.Of(Mahjong::You).river.size()),std::to_wstring(t.Of(Mahjong::Her).river.size())});
+    }
+
     void ShowMahjongWindow(HWND owner,const MahjongOpponent& her,std::function<void()> onEnd)
     {
         if(state.window)
@@ -2715,6 +2829,7 @@ namespace MikuMikuDesktopPerch
             registered=true;
         }
         state.her=her;
+        state.remote.Open();
         state.lines.Load(L"MAHJONGLINES",L"mahjong",her.ownLinesFile,her.linesFile,her.styleKey,English(),
                          {L"麻雀",L"mahjong",L"",L""});
         state.voice.Stop();

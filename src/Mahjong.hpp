@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <functional>
 #include <cstdint>
 #include <random>
 #include <string>
@@ -151,7 +152,10 @@ namespace MikuMikuDesktopPerch::Mahjong
     public:
         // care: how carefully she plays (1: her best; less: now and then a looser discard or call,
         // and less care against your riichi).
-        void NewGame(std::uint32_t seed,double care);
+        // swapped: the two seats the other way round (a game over the visit link, the other side
+        // dealing from the same seed: its "you" is her here). remote: her turns and calls are
+        // played by someone else (PlayHers).
+        void NewGame(std::uint32_t seed,double care,bool swapped=false,bool remote=false);
         void NextRound();
 
         Phase Now() const {return phase;}
@@ -197,8 +201,18 @@ namespace MikuMikuDesktopPerch::Mahjong
         void Pon();
         void OpenKan();
         void Pass();
-        // HerTurn: her draw (perhaps a tsumo), then her discard (perhaps riichi).
+        // HerTurn: her draw (perhaps a tsumo), then her discard (perhaps riichi). Played remotely,
+        // only the draw: the rest comes through PlayHers.
         void Step();
+        // Played remotely: what she does, chosen by someone else. what 1 discard (kind, red, from
+        // the drawn tile, riichi), 2 tsumo, 3 kan (kind), 4 ron, 5 pon, 6 kan on your discard,
+        // 7 let your discard go. False when it may not be done now.
+        bool PlayHers(int what,int kind=0,bool red=false,bool drawn=false,bool riichi=false);
+        // Played remotely: her answer to your discard is awaited (she could call it).
+        bool HerCallAwaited() const {return herCall;}
+        // Each move of yours as it is made (what as PlayHers takes it), for the other side of a
+        // game over the visit link; not a pass made by itself when you could not call.
+        std::function<void(int what,int kind,bool red,bool drawn,bool riichi)> onYours;
         // Your turn or call played as she would play it, at her best (diagnostics).
         void PlayForYou();
 
@@ -206,8 +220,9 @@ namespace MikuMikuDesktopPerch::Mahjong
         bool Consistent() const;
 
     private:
-        std::mt19937 rng;
+        std::mt19937 rng,tiles;       // her choices; the tiles drawn (alike on both sides of a visit's game)
         double care=1;
+        bool remote=false,herCall=false;
         Unseen unseen;
         std::array<Seat,2> seats;
         std::vector<int> dora;
@@ -234,6 +249,12 @@ namespace MikuMikuDesktopPerch::Mahjong
         void AfterDiscard(int who,const Piece& tile);
         void HerDiscard();
         void PonFor(int who);
+        void PassYou();
+        void Tell(int what,int kind=0,bool red=false,bool drawn=false,bool riichi=false){if(onYours)onYours(what,kind,red,drawn,riichi);}
+        void KanFor(int who,int kind);
+        void OpenKanFor(int who);
+        std::vector<int> KanKindsFor(int who) const;
+        bool CanCallFor(int who,int need) const;   // need 2: pon, 3: an open kan
         void RonFor(int who);
         void HerSays(const wchar_t* ja,const wchar_t* en){callJa=ja;callEn=en;++calls;}
         bool Roll(double chance){return std::uniform_real_distribution<double>(0,1)(rng)<chance;}

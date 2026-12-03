@@ -948,9 +948,13 @@ constexpr int Width=20,Depth=12,Finals=12,Samples=12,Horizon=4;
 
     // ---- the table ----
 
-    void Table::NewGame(std::uint32_t seed,int yourDeck,int herDeck,int levelNow,int firstOne,const std::vector<int>* yourCards)
+    void Table::NewGame(std::uint32_t seed,int yourDeck,int herDeck,int levelNow,int firstOne,const std::vector<int>* yourCards,
+                        const std::vector<int>* herCards,bool swapped,bool playedRemotely)
     {
         rng.seed(seed);
+        remote=playedRemotely;
+        // Each seat's deck from a generator of its own, by the seat as the inviter numbers them.
+        for(int who=0;who<2;who++)shuffles[who].seed(seed^(0x9E3779B9u*static_cast<std::uint32_t>((swapped?1-who:who)+1)));
         think.seed(seed^0x5bd1e995u);
         level=std::clamp(levelNow,0,Levels-1);
         first=firstOne;
@@ -966,8 +970,9 @@ constexpr int Width=20,Depth=12,Finals=12,Samples=12,Horizon=4;
         deckKind={yourDeck,herDeck};
         for(int who=0;who<2;who++)
         {
-            decks[who]=who==You&&yourCards?*yourCards:DeckOf(deckKind[who]);
-            std::shuffle(decks[who].begin(),decks[who].end(),rng);
+            const std::vector<int>* own=who==You?yourCards:herCards;
+            decks[who]=own?*own:DeckOf(deckKind[who]);
+            std::shuffle(decks[who].begin(),decks[who].end(),shuffles[who]);
             seen[who].clear();
             state.side[who].deckLeft=static_cast<std::int8_t>(decks[who].size());
             state.side[who].deck=static_cast<std::int8_t>(deckKind[who]);
@@ -1020,26 +1025,38 @@ constexpr int Width=20,Depth=12,Finals=12,Samples=12,Horizon=4;
     void Table::Redraw(unsigned mask)
     {
         if(redrawDone)return;
-        const auto change=[&](int who,unsigned bits)
-        {
-            Side& side=state.side[who];
-            std::vector<int> kept,back;
-            for(int i=0;i<side.handSize;i++)
-                if(bits&(1u<<i))back.push_back(side.hand[i]);
-                else kept.push_back(side.hand[i]);
-            side.handSize=0;
-            for(int id:kept)side.hand[side.handSize++]=static_cast<std::int8_t>(id);
-            int count=static_cast<int>(back.size());
-            // The new cards first, then the old ones go back and the deck is shuffled.
-            DrawTo(who,count);
-            decks[who].insert(decks[who].end(),back.begin(),back.end());
-            std::shuffle(decks[who].begin(),decks[who].end(),rng);
-            side.deckLeft=static_cast<std::int8_t>(decks[who].size());
-        };
-        change(You,mask);
-        change(Her,SuggestRedraw(Her));
+        Change(You,mask);
+        Change(Her,SuggestRedraw(Her));
         redrawDone=true;
         Begin();
+    }
+
+    bool Table::RedrawBoth(unsigned yours,unsigned hers)
+    {
+        if(redrawDone)return false;
+        if(yours>>state.side[You].handSize||hers>>state.side[Her].handSize)return false;
+        Change(You,yours);
+        Change(Her,hers);
+        redrawDone=true;
+        Begin();
+        return true;
+    }
+
+    void Table::Change(int who,unsigned bits)
+    {
+        Side& side=state.side[who];
+        std::vector<int> kept,back;
+        for(int i=0;i<side.handSize;i++)
+            if(bits&(1u<<i))back.push_back(side.hand[i]);
+            else kept.push_back(side.hand[i]);
+        side.handSize=0;
+        for(int id:kept)side.hand[side.handSize++]=static_cast<std::int8_t>(id);
+        int count=static_cast<int>(back.size());
+        // The new cards first, then the old ones go back and the deck is shuffled.
+        DrawTo(who,count);
+        decks[who].insert(decks[who].end(),back.begin(),back.end());
+        std::shuffle(decks[who].begin(),decks[who].end(),shuffles[who]);
+        side.deckLeft=static_cast<std::int8_t>(decks[who].size());
     }
 
     // She keeps what she can use soon.
@@ -1063,7 +1080,7 @@ constexpr int Width=20,Depth=12,Finals=12,Samples=12,Horizon=4;
         if(state.over||Now()==Phase::Redraw)return;
         const int who=state.who;
         const bool ending=action.kind==ActionKind::End;
-        if(ending)AfterHerTurn(who);
+        if(ending&&!remote)AfterHerTurn(who);
         Apply(state,action,&events);
         TakeDrawn();
     }

@@ -22,7 +22,7 @@ namespace MikuMikuDesktopPerch::Visit
     {
         // Each message: its length (u32, what follows), its kind (u8), then its contents.
         enum Kind:std::uint8_t {Hello=1,PictureKind=2,Chat=3,Video=4,KeyPlease=5,Game=6,Presence=7,Face=8};
-        constexpr char Magic[6]={'M','M','D','P','V','8'};   // "V" and the protocol's version
+        constexpr char Magic[6]={'M','M','D','P','V','9'};   // "V" and the protocol's version
         constexpr size_t NameMost=24,ChatMost=200;   // characters
         constexpr int PictureMost=2048;              // a picture's side, pixels
         // The most a message of each kind may carry; more ends the visit.
@@ -35,7 +35,7 @@ namespace MikuMikuDesktopPerch::Visit
             case Chat:return ChatMost*4*sizeof(wchar_t);
             case Video:return 512u<<10;
             case KeyPlease:return 0;
-            case Game:return 16;
+            case Game:return 48;   // (Three Forts' deck: 34)
             case Presence:return 1;
             case Face:return 2+static_cast<size_t>(Link::FaceMost)*Link::FaceMost*4;
             default:return 0;
