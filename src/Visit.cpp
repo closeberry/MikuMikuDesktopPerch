@@ -21,8 +21,8 @@ namespace MikuMikuDesktopPerch::Visit
     namespace
     {
         // Each message: its length (u32, what follows), its kind (u8), then its contents.
-        enum Kind:std::uint8_t {Hello=1,PictureKind=2,Chat=3,Video=4,KeyPlease=5,Game=6,Presence=7};
-        constexpr char Magic[6]={'M','M','D','P','V','7'};   // "V" and the protocol's version
+        enum Kind:std::uint8_t {Hello=1,PictureKind=2,Chat=3,Video=4,KeyPlease=5,Game=6,Presence=7,Face=8};
+        constexpr char Magic[6]={'M','M','D','P','V','8'};   // "V" and the protocol's version
         constexpr size_t NameMost=24,ChatMost=200;   // characters
         constexpr int PictureMost=2048;              // a picture's side, pixels
         // The most a message of each kind may carry; more ends the visit.
@@ -37,6 +37,7 @@ namespace MikuMikuDesktopPerch::Visit
             case KeyPlease:return 0;
             case Game:return 16;
             case Presence:return 1;
+            case Face:return 2+static_cast<size_t>(Link::FaceMost)*Link::FaceMost*4;
             default:return 0;
             }
         }
@@ -648,6 +649,8 @@ namespace MikuMikuDesktopPerch::Visit
         pendingVideoBytes=0;
         receivedVideo.clear();
         receivedGame.clear();
+        peerFace.clear();
+        peerFaceSide=0;
         peerVideo=false;
         keyAsked=false;
         peerAway=false;
@@ -678,6 +681,24 @@ namespace MikuMikuDesktopPerch::Visit
         std::lock_guard guard(lock);
         if(!pendingPicture.empty())++counts.droppedPictures;
         pendingPicture.swap(message);
+    }
+
+    void Link::SendFace(const std::vector<std::uint8_t>& pixels,int side)
+    {
+        if(status!=Status::Connected||side<16||side>FaceMost||pixels.size()!=static_cast<size_t>(side)*side*4)return;
+        std::vector<std::uint8_t> body{static_cast<std::uint8_t>(side&255),static_cast<std::uint8_t>(side>>8)};
+        body.insert(body.end(),pixels.begin(),pixels.end());
+        std::lock_guard guard(lock);
+        pendingOther.push_back(Message(Face,body));
+    }
+
+    bool Link::PeerFace(std::vector<std::uint8_t>& pixels,int& side) const
+    {
+        std::lock_guard guard(lock);
+        if(peerFaceSide<=0)return false;
+        pixels=peerFace;
+        side=peerFaceSide;
+        return true;
     }
 
     void Link::SendChat(const std::wstring& text)
@@ -812,6 +833,21 @@ namespace MikuMikuDesktopPerch::Visit
         case KeyPlease:
             if(keyRate.Take())keyAsked=true;
             return true;
+        case Face:
+        {
+            // Her face, drawn for the name plate: its side (2 bytes), then premultiplied BGRA.
+            if(size<2){problem=unreadable;return false;}
+            const int side=data[0]|data[1]<<8;
+            if(side<16||side>FaceMost||size!=2+static_cast<size_t>(side)*side*4||!faceRate.Take()){problem=unreadable;return false;}
+            std::vector<std::uint8_t> pixels(data+2,data+size);
+            // Premultiplied: no colour above its alpha.
+            for(size_t i=0;i<pixels.size();i+=4)
+                for(int c=0;c<3;++c)pixels[i+c]=std::min(pixels[i+c],pixels[i+3]);
+            std::lock_guard guard(lock);
+            peerFace=std::move(pixels);
+            peerFaceSide=side;
+            return true;
+        }
         case Presence:
             // Each second from the other side's line, whatever its app is doing (its menu
             // stops its pictures): still there, or away (hidden for a full-screen app).

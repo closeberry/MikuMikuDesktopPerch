@@ -6111,9 +6111,46 @@ namespace
         return false;
     }
 
-    // Her face cut from her latest picture (round her head), for the board's name plate.
+    // Our character's face drawn sharp for their name plates: her model seen from the front,
+    // close round her head, in a hidden window of its own (side pixels square; false when it
+    // could not be drawn). Done once a visit, when the line is up.
+    bool RenderOwnFace(Mascot& m,int side,std::vector<std::uint8_t>& face)
+    {
+        std::array<float,3> head{};
+        if(!m.model.HeadPosition(head))return false;
+        HWND hidden=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"STATIC",L"",WS_POPUP,0,0,side,side,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        if(!hidden)return false;
+        bool ok=false;
+        {
+            MascotRenderer r;
+            std::wstring error;
+            if(r.Initialize(hidden,static_cast<unsigned>(side),static_cast<unsigned>(side),app.settings.msaa,false,error)&&
+               r.LoadModel(m.model,app.settings.toonDir,static_cast<unsigned>(app.settings.maxTextureSize),error))
+            {
+                r.SetSelfShadow(app.settings.selfShadow);
+                r.SetLight(static_cast<float>(app.settings.lightAzimuth),static_cast<float>(app.settings.lightElevation));
+                // The same square round her head as the faces cut from her picture: a fifth of
+                // her height, a little above the head bone.
+                const float height=ModelFrameOf(m).height;
+                const float fovY=DirectX::XMConvertToRadians(20.0f);
+                const float cy=head[1]+0.05f*height,distance=0.1f*height/std::tan(fovY*0.5f);
+                r.SetCamera(DirectX::XMVectorSet(head[0],cy,head[2]-distance,1),DirectX::XMVectorSet(head[0],cy,head[2],1),fovY);
+                r.Render(m.model,app.settings.edgeScale);
+                UINT w=0,h=0;
+                ok=r.ReadLastFrame(face,w,h)&&w==static_cast<UINT>(side)&&h==static_cast<UINT>(side);
+                if(!ok)Trace(L"%.1f visit: own face not read",app.clock);
+            }
+            else Trace(L"%.1f visit: own face not drawn (%s)",app.clock,error.c_str());
+        }
+        DestroyWindow(hidden);
+        return ok;
+    }
+
+    // Her face for the board's name plate: the one she sent, drawn sharp, or else cut from her
+    // latest picture (round her head).
     void VisitorFace(std::vector<std::uint8_t>& face,int& size)
     {
+        if(visit.link&&visit.link->PeerFace(face,size))return;
         const Visit::Picture& p=visit.last;
         face.clear();size=0;
         if(p.width<=0||p.pixels.empty())return;
@@ -6452,6 +6489,14 @@ namespace
             const std::wstring peer=link.PeerName().empty()?T(L"相手",L"The other side"):link.PeerName();
             if(status==Visit::Status::Connected)
             {
+                // Our face for their name plates, drawn sharp once.
+                {
+                    const ULONGLONG t0=GetTickCount64();
+                    std::vector<std::uint8_t> face;
+                    const bool drawn=RenderOwnFace(me,Visit::Link::FaceMost,face);
+                    if(drawn)link.SendFace(face,Visit::Link::FaceMost);
+                    Trace(L"%.1f visit: own face %s in %.0f ms",app.clock,drawn?L"sent":L"not drawn",static_cast<double>(GetTickCount64()-t0));
+                }
                 Trace(L"%.1f visit: connected to %s",app.clock,link.Where().c_str());
                 // A new run each connection: the coders start over, ours with a key frame.
                 visit.video=false;
@@ -9907,8 +9952,9 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
                         fwprintf(info,L"visit motion per tick: 10%% %.2f, 25%% %.2f, 50%% %.2f, 75%% %.2f, 90%% %.2f, 99%% %.2f\n",at(0.1),at(0.25),at(0.5),at(0.75),at(0.9),at(0.99));
                     }
                     fwprintf(info,L"visit safety: code %s, %d of hers passed over, %d frames she was taken down while the line was up\n",visit.link->Code().c_str(),visit.refused,visit.hiddenFrames);
-                    fwprintf(info,L"visit games: Reversi results (ours-theirs) %s; gomoku %s, shogi %s, chess %s (W/L/D ours); board open %d\n",
-                             OthelloRemoteResults().c_str(),GomokuRemoteResults().c_str(),ShogiRemoteResults().c_str(),ChessRemoteResults().c_str(),visit.gameOpen?1:0);
+                    fwprintf(info,L"visit games: Reversi results (ours-theirs) %s; gomoku %s, shogi %s, chess %s (W/L/D ours); board open %d; their face %d px\n",
+                             OthelloRemoteResults().c_str(),GomokuRemoteResults().c_str(),ShogiRemoteResults().c_str(),ChessRemoteResults().c_str(),visit.gameOpen?1:0,
+                             [](){std::vector<std::uint8_t> f;int side=0;return visit.link->PeerFace(f,side)?side:0;}());
                     fwprintf(info,L"visit floor: ours half %.2f m, theirs half %.2f m, shared half %.2f m; walked back %d times\n",
                              (WorkAreaOfWindow(m).right-WorkAreaOfWindow(m).left)*0.5/(m.pixelsPerUnit/0.08),visit.last.floorHalf,visit.floorHalf,visit.walkedBack);
                     fwprintf(info,L"visit theirs here: %d steps, largest %.0f px, %d turned back; ours: %d pictures without their marks\n",

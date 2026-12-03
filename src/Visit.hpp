@@ -134,6 +134,12 @@ namespace MikuMikuDesktopPerch::Visit
             return !peerAway&&said.count()!=0&&std::chrono::steady_clock::now().time_since_epoch()-said<std::chrono::seconds(3);
         }
 
+        // Her face for the other's name plates, drawn sharp for it (premultiplied BGRA, side
+        // square, 16 to FaceMost): sent once; the other's, once it has come.
+        static constexpr int FaceMost=256;
+        void SendFace(const std::vector<std::uint8_t>& pixels,int side);
+        bool PeerFace(std::vector<std::uint8_t>& pixels,int& side) const;
+
         // Games played together (main.cpp says what the bytes mean), in order.
         void SendGame(const std::vector<std::uint8_t>& body);
         std::vector<std::vector<std::uint8_t>> TakeGame();
@@ -168,12 +174,14 @@ namespace MikuMikuDesktopPerch::Visit
         size_t pendingVideoBytes=0;
         std::vector<Coded> receivedVideo;
         std::vector<std::vector<std::uint8_t>> receivedGame;
+        std::vector<std::uint8_t> peerFace;
+        int peerFaceSide=0;
         std::atomic<bool> ownVideo{false},peerVideo{false},keyAsked{false},videoGap{false},ownAway{false},peerAway{false};
         std::atomic<std::chrono::steady_clock::rep> peerHeardAt{0};
         std::string code;                   // the pairing code, normal form (NormalCode)
         bool listening=false;               // this side waits (the other joins)
         int wrongTries=0;                   // connections that did not prove the code
-        Rate chatRate{0.5,5},keyRate{0.5,2},gameRate{20,40},videoRate{75,150},presenceRate{3,6};
+        Rate chatRate{0.5,5},keyRate{0.5,2},gameRate{20,40},videoRate{75,150},presenceRate{3,6},faceRate{0.2,3};
         std::optional<Picture> received;
         std::vector<std::wstring> chats;
         Counts counts;
