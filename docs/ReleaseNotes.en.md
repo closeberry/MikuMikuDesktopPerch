@@ -2,6 +2,18 @@
 
 [日本語](ReleaseNotes.md)
 
+## 1.8.0
+
+### New
+
+- **Visiting (within the home)**: your character and the one on another computer in the same home (the same network) visit each other: both desktops show both characters. Use "Visiting" in the right-click menu (when "Visiting (within the home)" under Motion and display is on; on by default)
+  - Choose "Have someone over" on one computer, and "Go visiting (choose in the home)..." on the other to pick it from a list of those waiting
+  - The other character stands on your floor; the distance between the two and their heights are the same on both screens
+  - What you type with "Say..." appears in your character's bubble on the other screen; there are gestures too (wave, nod, clap, peace, surprised, thumbs up)
+  - **Playing together**: "Invite to a game" offers Reversi, gomoku, shogi, chess, poker, gin rummy, Page One, Old Maid, hanafuda (koi-koi), Three Forts and two-player mahjong
+  - Only the finished picture of the character, numbers such as where she stands, and what you type are sent: never the model's files or your desktop. It connects only to addresses within the home
+  - Both computers need 1.8.0. On the waiting side, allow MikuMikuDesktopPerch.exe to receive on TCP and UDP port 50505 in the firewall
+
 ## 1.7.10
 
 ### New
