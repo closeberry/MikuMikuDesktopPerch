@@ -440,6 +440,8 @@ namespace
         bool gameOpen=false;                   // our board for a game with them is open
         bool logging=false;                    // --visit ... log: measure and record each picture (costs time)
         int refused=0;                         // her pictures passed over (too large, too far off)
+        int hiddenFrames=0;                    // frames she was taken down while the line was up
+        double holdAt=0,holdFor=0;             // --visit ... hold <at> <s>: our loop held that long then (as a menu does; tests)
         // Going visiting: who waits in the home is looked for, then chosen from a list.
         Visit::Finder finder;
         bool finding=false;
@@ -6608,8 +6610,11 @@ namespace
             const double scale=mine/visit.last.pixelsPerMetre,at=middle+(visit.last.x+visit.shift)*mine;
             if(visit.last.height*scale>(work.bottom-work.top)*1.2||at<work.left-2*mine||at>work.right+2*mine){visit.fresh=false;++visit.refused;}
         }
-        if(!connected||visit.lastAt<0||app.clock-visit.lastAt>3||app.paused)
+        // No picture for a while, but her line says she is there: her app is held (a menu is
+        // open there), so her last picture stays.
+        if(!connected||visit.lastAt<0||(app.clock-visit.lastAt>3&&!link.PeerHere())||app.paused)
         {
+            if(connected&&visit.lastAt>=0&&!app.paused)++visit.hiddenFrames;
             visit.shown.Hide();
             if(visit.bubble.Visible())visit.bubble.Hide();
         }
@@ -8181,6 +8186,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
                 // Two on one computer: the other's copy is shown this far over, clear of her own window.
                 if(i+2<argc&&std::wstring(argv[i+1])==L"shift"){visit.shift=static_cast<float>(_wtof(argv[i+2]));i+=2;}
                 if(i+1<argc&&std::wstring(argv[i+1])==L"latemarks"){visit.lateMarks=true;++i;}
+                if(i+3<argc&&std::wstring(argv[i+1])==L"hold"){visit.holdAt=_wtof(argv[i+2]);visit.holdFor=_wtof(argv[i+3]);i+=3;}
                 if(i+1<argc&&std::wstring(argv[i+1])==L"log"){visit.logging=true;++i;}
                 if(i+2<argc&&std::wstring(argv[i+1])==L"game"){visit.autoGame=argv[i+2];i+=2;}
                 if(i+1<argc&&std::wstring(argv[i+1])==L"auto"){visit.autoPlay=true;++i;}
@@ -9128,6 +9134,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
             if(fullscreen!=app.paused)
             {
                 app.paused=fullscreen;
+                if(visit.link)visit.link->SetAway(fullscreen);
                 wchar_t foreground[64]{};
                 if(HWND front=GetForegroundWindow())GetClassNameW(front,foreground,static_cast<int>(std::size(foreground)));
                 Log(L"full-screen app %s: characters %s (foreground window: %s)",fullscreen?L"reported":L"gone",fullscreen?L"hidden":L"shown",foreground);
@@ -9396,6 +9403,12 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
         }
         UpdateVisit(dt);
         UpdateFinding();
+        if(visit.holdAt>0&&app.clock>=visit.holdAt)
+        {
+            Trace(L"%.1f visit: holding the loop %.1f s",app.clock,visit.holdFor);
+            Sleep(static_cast<DWORD>(visit.holdFor*1000));
+            visit.holdAt=0;
+        }
         if(!visitSay.empty()&&VisitTalking(first))
         {
             if(visitConnectedAt<0)visitConnectedAt=app.clock;
@@ -9788,7 +9801,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
                         auto at=[&](double f){return m.empty()?0.0:m[std::min(m.size()-1,static_cast<size_t>(f*(m.size()-1)))];};
                         fwprintf(info,L"visit motion per tick: 10%% %.2f, 25%% %.2f, 50%% %.2f, 75%% %.2f, 90%% %.2f, 99%% %.2f\n",at(0.1),at(0.25),at(0.5),at(0.75),at(0.9),at(0.99));
                     }
-                    fwprintf(info,L"visit safety: code %s, %d of hers passed over\n",visit.link->Code().c_str(),visit.refused);
+                    fwprintf(info,L"visit safety: code %s, %d of hers passed over, %d frames she was taken down while the line was up\n",visit.link->Code().c_str(),visit.refused,visit.hiddenFrames);
                     fwprintf(info,L"visit games: Reversi results (ours-theirs) %s; board open %d\n",OthelloRemoteResults().c_str(),visit.gameOpen?1:0);
                     fwprintf(info,L"visit floor: ours half %.2f m, theirs half %.2f m, shared half %.2f m; walked back %d times\n",
                              (WorkAreaOfWindow(m).right-WorkAreaOfWindow(m).left)*0.5/(m.pixelsPerUnit/0.08),visit.last.floorHalf,visit.floorHalf,visit.walkedBack);

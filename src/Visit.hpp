@@ -124,6 +124,16 @@ namespace MikuMikuDesktopPerch::Visit
         // Coded frames were let go (too many, too fast): the stream has a gap, decode afresh.
         bool TakeVideoGap(){return videoGap.exchange(false);}
 
+        // Said each second by the line itself, so the other side knows she is still there while
+        // this app's own loop is held (a menu open): away while hidden for a full-screen app.
+        void SetAway(bool away){ownAway=away;}
+        // The other side said within 3 s that she is there (not away).
+        bool PeerHere() const
+        {
+            const auto said=std::chrono::steady_clock::duration(peerHeardAt.load());
+            return !peerAway&&said.count()!=0&&std::chrono::steady_clock::now().time_since_epoch()-said<std::chrono::seconds(3);
+        }
+
         // Games played together (main.cpp says what the bytes mean), in order.
         void SendGame(const std::vector<std::uint8_t>& body);
         std::vector<std::vector<std::uint8_t>> TakeGame();
@@ -158,11 +168,12 @@ namespace MikuMikuDesktopPerch::Visit
         size_t pendingVideoBytes=0;
         std::vector<Coded> receivedVideo;
         std::vector<std::vector<std::uint8_t>> receivedGame;
-        std::atomic<bool> ownVideo{false},peerVideo{false},keyAsked{false},videoGap{false};
+        std::atomic<bool> ownVideo{false},peerVideo{false},keyAsked{false},videoGap{false},ownAway{false},peerAway{false};
+        std::atomic<std::chrono::steady_clock::rep> peerHeardAt{0};
         std::string code;                   // the pairing code, normal form (NormalCode)
         bool listening=false;               // this side waits (the other joins)
         int wrongTries=0;                   // connections that did not prove the code
-        Rate chatRate{0.5,5},keyRate{0.5,2},gameRate{20,40},videoRate{75,150};
+        Rate chatRate{0.5,5},keyRate{0.5,2},gameRate{20,40},videoRate{75,150},presenceRate{3,6};
         std::optional<Picture> received;
         std::vector<std::wstring> chats;
         Counts counts;

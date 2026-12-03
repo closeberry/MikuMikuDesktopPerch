@@ -21,8 +21,8 @@ namespace MikuMikuDesktopPerch::Visit
     namespace
     {
         // Each message: its length (u32, what follows), its kind (u8), then its contents.
-        enum Kind:std::uint8_t {Hello=1,PictureKind=2,Chat=3,Video=4,KeyPlease=5,Game=6};
-        constexpr char Magic[6]={'M','M','D','P','V','6'};   // "V" and the protocol's version
+        enum Kind:std::uint8_t {Hello=1,PictureKind=2,Chat=3,Video=4,KeyPlease=5,Game=6,Presence=7};
+        constexpr char Magic[6]={'M','M','D','P','V','7'};   // "V" and the protocol's version
         constexpr size_t NameMost=24,ChatMost=200;   // characters
         constexpr int PictureMost=2048;              // a picture's side, pixels
         // The most a message of each kind may carry; more ends the visit.
@@ -36,6 +36,7 @@ namespace MikuMikuDesktopPerch::Visit
             case Video:return 512u<<10;
             case KeyPlease:return 0;
             case Game:return 16;
+            case Presence:return 1;
             default:return 0;
             }
         }
@@ -649,6 +650,8 @@ namespace MikuMikuDesktopPerch::Visit
         receivedGame.clear();
         peerVideo=false;
         keyAsked=false;
+        peerAway=false;
+        peerHeardAt=0;
         received.reset();
         chats.clear();
     }
@@ -808,6 +811,16 @@ namespace MikuMikuDesktopPerch::Visit
         }
         case KeyPlease:
             if(keyRate.Take())keyAsked=true;
+            return true;
+        case Presence:
+            // Each second from the other side's line, whatever its app is doing (its menu
+            // stops its pictures): still there, or away (hidden for a full-screen app).
+            if(size!=1||data[0]>1){problem=unreadable;return false;}
+            if(presenceRate.Take())
+            {
+                peerAway=data[0]==0;
+                peerHeardAt=std::chrono::steady_clock::now().time_since_epoch().count();
+            }
             return true;
         case Game:
         {
@@ -1068,8 +1081,15 @@ namespace MikuMikuDesktopPerch::Visit
         bool outPicture=false;
         std::vector<std::uint8_t> chunk(1<<16);
         const auto opened_at=Clock::now();
+        auto presenceAt=Clock::now();
         while(!stop)
         {
+            if(greeted&&Clock::now()-presenceAt>std::chrono::seconds(1))
+            {
+                presenceAt=Clock::now();
+                std::lock_guard guard(lock);
+                if(pendingOther.size()<64)pendingOther.push_back(Message(Presence,{static_cast<std::uint8_t>(ownAway?0:1)}));
+            }
             if(!greeted&&Clock::now()-opened_at>HandshakeTime)return T(L"相手から挨拶が来ませんでした。",L"The other side never greeted.");
             if(outAt>=out.size())
             {
