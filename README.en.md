@@ -200,6 +200,19 @@ Turn it on with "Ride on the active window" in the right-click menu (setting `Wi
 - When grabbed and let go, it lands on the top edge of the foreground window if one is right below
 - While a full-screen app (a game or presentation) runs, it hides automatically and stops drawing. If you do not want that (for example if it hides with no full-screen app), turn on "Do not hide for full-screen apps" under Motion and display in the settings
 
+## Visiting (within the home)
+
+Characters can visit another computer in the same home (the same network): both desktops show both characters. When "Visiting (within the home)" is on under Motion and display in the settings (it is by default), the right-click menu has "Visiting".
+
+- **Waiting**: choose "Have someone over" to wait on port 50505. Tell the one coming the pairing code shown in the bubble (`XXXX-XXXX`); while waiting, the menu shows it too
+- **Going**: "Go visiting (choose in the home)..." looks for anyone waiting in the home and lists them (character, computer, address). Choose one, then enter the pairing code shown on their screen. If no one is found, "Enter an address..." takes the address and code, e.g. `192.168.1.10 ABCD-EFGH`
+- **How it looks**: the other character stands on your floor (above the taskbar; the bottom of the screen when the taskbar is at a side or the top), seen from the front. The distance between the two and their heights are the same on both screens. When the screens differ in width, the narrower one is the shared floor, and a character outside it walks back in
+- **Talking and gestures**: what you type with "Say..." under "Visiting" appears in your character's bubble on the other screen. Wave, Nod, Clap, Peace, Surprised and Thumbs up are there too
+- **Playing together**: "Invite to Reversi" invites the other side. Once accepted, both boards open (the characters watch from outside). Who goes first is drawn by lot, then alternates
+- **What is sent**: only the finished picture of your character (H.264), numbers such as where she stands, and what you type. Never the model files or your desktop. While she is still, fewer and smaller frames are sent
+- **Firewall**: on the waiting side, allow MikuMikuDesktopPerch.exe to receive on TCP and UDP port 50505 (UDP is for being listed; without it, the other can still come by typing the address)
+- "Say goodbye" ("Stop" while waiting) ends it, and so does turning "Visiting" off in the settings
+
 ## Control from other apps (HTTP API)
 
 Other apps and scripts can have the characters talk, make gestures, play motions and walk. Turn on "Remote API" under Advanced in the settings (off by default; the port is 50080. It takes effect as soon as you press OK, without a restart), and a small HTTP server that only this computer can reach (`http://127.0.0.1:50080`) runs.
@@ -333,6 +346,7 @@ The first character's settings go in the `[Mascot]` section, together with the o
 | ChatterMinutes | 45 | The rough interval of remarks when speaking first (minutes; random within a third either way) |
 | BanterMinutes | 30 | The rough interval of characters chatting together (minutes; 0 for never; 1 is a minute from the start of one to the next, and a chat longer than that is followed by the next as soon as it ends) |
 | UpdateCheck | 1 | Check for updates (GitHub releases) |
+| Visit | 1 | Show "Visiting" (within the home) in the right-click menu |
 | Api / ApiPort | 0 / 50080 | Control from other apps (HTTP API, 127.0.0.1 only) and its port (1024–65535) |
 | DisabledGestures | (empty) | Idle gestures and built-in idle motions not to use (`hip`, `clip:name` and so on, separated by `\|`; chosen with "Gestures..." in the settings; anything not listed is used, including ones added later; a character with a choice of its own uses that instead) |
 | OwnGestures / OwnDisabledGestures | 0 / (empty) | Per character: with 1, OwnDisabledGestures (written like DisabledGestures) is that character's choice instead of DisabledGestures ("A choice for (name) only" in "Gestures..." in the settings) |
@@ -364,6 +378,7 @@ Models and motions are often opened as distributed, so the app is built so that 
 - **Textures**: paths pointing to another computer (`\\server\share\...` and the like) are not opened (to keep Windows from connecting to it and handing over credentials). Paths with a colon after the drive letter (alternate data streams and the like) are not opened either. Images are loaded only as the BMP, PNG, JPEG, GIF and TIFF that come with Windows, judged by content, not by extension (image codecs installed later are not used). Sizes up to 16384 pixels each way
 - **DLLs**: DLLs loaded by name are not searched for in the working folder
 - **Control from other apps**: off by default. When on, it listens on 127.0.0.1 only, and refuses requests with an `Origin` header or whose `Host` is not this computer (from web pages, DNS rebinding). Bodies are limited to 64 KB (16 MB for `/say` and for a VMD sent as it is). Sounds sent are read with Media Foundation, which comes with Windows
+- **Visiting**: connects only with addresses in the home (192.168.x.x, 10.x.x.x, 172.16-31.x.x, 169.254.x.x, this computer, IPv6 link-local and fc00::/7). Even with a port opened on the router, connections from outside are closed unread, and outside addresses are never joined; asks to be listed are answered only from the home. Both sides prove they know the pairing code without sending it (ECDH P-256 key agreement and HMAC), and five wrong tries end the wait. Everything after is encrypted (AES-256-GCM). What comes from the other side is checked (size for its kind, numbers, text, rate) before use, and only video of the shape this app makes reaches the decoder
 - **Build**: Control Flow Guard, CET compatibility, ASLR and DEP are enabled
 
 ## Supported models
