@@ -206,6 +206,7 @@
     <ClInclude Include="src\HanafudaWindow.hpp" />
     <ClInclude Include="src\Othello.hpp" />
     <ClInclude Include="src\OthelloWindow.hpp" />
+    <ClInclude Include="src\GameRemote.hpp" />
     <ClInclude Include="src\Solitaire.hpp" />
     <ClInclude Include="src\SolitaireWindow.hpp" />
     <ClInclude Include="src\Gomoku.hpp" />

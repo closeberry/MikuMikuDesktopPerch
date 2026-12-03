@@ -48,6 +48,9 @@ namespace MikuMikuDesktopPerch::Gomoku
         int ThreatOf(int who) const;
 
         void Play(int point);
+        // HerTurn: a stone of hers laid by someone else (a game over the visit link); false when
+        // it may not go there.
+        bool PlayHers(int point);
         // HerTurn, before she lays: the point she will lay on, chosen now and kept for her Step.
         int HerNext();
         void Step();

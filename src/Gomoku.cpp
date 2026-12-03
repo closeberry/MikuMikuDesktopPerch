@@ -210,6 +210,14 @@ namespace MikuMikuDesktopPerch::Gomoku
         Lay(You,point);
     }
 
+    bool Table::PlayHers(int point)
+    {
+        if(phase!=Phase::HerTurn||point<0||point>=Points||board[static_cast<size_t>(point)]!=-1)return false;
+        if(WhyNot(Her,point)!=Forbidden::None)return false;
+        Lay(Her,point);
+        return true;
+    }
+
     double Table::CareNow() const {return care;}
 
     int Table::Choose(int who,double carefully)

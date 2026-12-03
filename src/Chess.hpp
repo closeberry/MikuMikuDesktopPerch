@@ -122,6 +122,9 @@ namespace MikuMikuDesktopPerch::Chess
         std::vector<Move> MovesFrom(int square) const;
         bool CanPlay(const Move& m) const;
         void Play(const Move& m);
+        // HerTurn: a move of hers made by someone else (a game over the visit link); false when
+        // it is not a legal one.
+        bool PlayHers(const Move& m);
 
         // HerTurn: she starts to think (on a thread of its own) if she has not yet.
         void Think();

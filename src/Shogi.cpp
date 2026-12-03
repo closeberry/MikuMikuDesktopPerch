@@ -811,6 +811,14 @@ namespace MikuMikuDesktopPerch::Shogi
         if(CanPlay(m))Lay(m);
     }
 
+    bool Table::PlayHers(const Move& m)
+    {
+        if(phase!=Phase::HerTurn||std::find(legal.begin(),legal.end(),m)==legal.end())return false;
+        Halt();
+        Lay(m);
+        return true;
+    }
+
     void Table::Resign(int who)
     {
         if(phase==Phase::GameOver)return;
