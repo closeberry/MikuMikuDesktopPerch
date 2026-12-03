@@ -31,7 +31,7 @@ namespace MikuMikuDesktopPerch
 
         enum ControlId:int
         {
-            IdAuto=1001,IdWindowMode,IdPhysics,IdBlink,IdBreath,IdLookAt,IdNoDoze,IdStayInFullScreen,
+            IdAuto=1001,IdWindowMode,IdPhysics,IdBlink,IdBreath,IdLookAt,IdNoDoze,IdStayInFullScreen,IdVisit,
             IdScale,IdEdge,IdTopmost,IdStartup,
             IdFps,IdMotionBlur,IdMsaa,IdTexture,IdPhysicsFps,IdPhysicsIterations,IdPhysicsFilter,IdToonDir,IdToonBrowse,IdGpu,
             IdChatEndpoint,IdChatModel,IdChatList,IdPersona,IdPersonaName,IdUserName,
@@ -249,7 +249,8 @@ namespace MikuMikuDesktopPerch
             Combo(IdEdge,170,y+50,120);
             CheckBox(IdTopmost,T(L"最前面に表示",L"Always on top"),28,y+78,200,s.topmost);
             CheckBox(IdSelfShadow,T(L"セルフシャドウ（体に落ちる影）",L"Self-shadow"),250,y+78,190,s.selfShadow);
-            CheckBox(IdStayInFullScreen,T(L"全画面のアプリでも隠れない",L"Do not hide for full-screen apps"),28,y+100,400,s.stayInFullScreen);
+            CheckBox(IdStayInFullScreen,T(L"全画面のアプリでも隠れない",L"Do not hide for full-screen apps"),28,y+100,216,s.stayInFullScreen);
+            CheckBox(IdVisit,T(L"訪問（家の中で行き来する）",L"Visiting (within the home)"),250,y+100,190,s.visit);
             CheckBox(IdStartup,T(L"Windowsの起動時に起動",L"Start with Windows"),28,y+124,200,state.choice.startWithWindows);
             CheckBox(IdUpdateCheck,T(L"更新を自動で確認",L"Check for updates"),250,y+124,112,s.updateCheck);
             Add(L"BUTTON",T(L"今すぐ確認",L"Check now"),BS_PUSHBUTTON|WS_TABSTOP,366,y+121,70,24,IdUpdateNow);
@@ -1248,6 +1249,7 @@ namespace MikuMikuDesktopPerch
             s.lookAtMouse=Checked(IdLookAt);
             s.noDoze=Checked(IdNoDoze);
             s.stayInFullScreen=Checked(IdStayInFullScreen);
+            s.visit=Checked(IdVisit);
             s.scale=ComboValue(IdScale,s.scale);
             s.edgeScale=ComboValue(IdEdge,static_cast<int>(std::lround(s.edgeScale*100)))/100.0f;
             s.topmost=Checked(IdTopmost);

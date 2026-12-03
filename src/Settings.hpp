@@ -69,6 +69,7 @@ namespace MikuMikuDesktopPerch
         bool stayPut=false;         // goes nowhere of her own: only dragged, or told to walk
         bool noDoze=false;          // never dozes off when the user is away (寝ないモード)
         bool stayInFullScreen=false;    // never hides for a full-screen app
+        bool visit=true;                // the menu offers visiting (within the home; also --visit)
         // Talking: a local LLM server's OpenAI-compatible endpoint (Ollama's by default) and the
         // model it should use (empty until chosen).
         std::wstring chatEndpoint=L"http://127.0.0.1:11434/v1";

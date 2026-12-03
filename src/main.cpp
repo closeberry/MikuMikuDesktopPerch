@@ -412,6 +412,7 @@ namespace
 
     // Visiting (a prototype, see Visit.hpp): the first character's picture goes to the other
     // side, and the other side's character stands on this desktop's floor line.
+    void EndVisit();
     struct VisitState
     {
         bool menu=false;                       // --visit: the menu offers it
@@ -1871,8 +1872,8 @@ namespace
         else
             AppendMenuW(menu,MF_STRING,IdResetPose,T(L"ポーズと物理をリセット",L"Reset pose and physics"));
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
-        // Visiting (a prototype: only with --visit).
-        if(visit.menu)
+        // Visiting (Visit in the ini, the settings' check; --visit shows it whatever that says).
+        if(visit.menu||app.settings.visit)
         {
             HMENU visiting=CreatePopupMenu();
             const Visit::Status status=visit.link?visit.link->State():Visit::Status::Off;
@@ -1904,7 +1905,7 @@ namespace
                 AppendMenuW(visiting,MF_SEPARATOR,0,nullptr);
                 AppendMenuW(visiting,MF_STRING,IdVisitLeave,status==Visit::Status::Connected?T(L"お開きにする",L"Say goodbye"):T(L"やめる",L"Stop"));
             }
-            AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(visiting),T(L"訪問（試作）",L"Visiting (prototype)"));
+            AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(visiting),T(L"訪問",L"Visiting"));
             AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
         }
         // The games, under one submenu.
@@ -2056,6 +2057,9 @@ namespace
         current.lookAtMouse=s.lookAtMouse;
         current.noDoze=s.noDoze;
         current.stayInFullScreen=s.stayInFullScreen;
+        // Turned off: a visit going on (or the wait) ends with it.
+        if(!s.visit&&!visit.menu&&visit.link)EndVisit();
+        current.visit=s.visit;
         current.selfShadow=s.selfShadow;
         current.lightAzimuth=s.lightAzimuth;
         current.lightElevation=s.lightElevation;
