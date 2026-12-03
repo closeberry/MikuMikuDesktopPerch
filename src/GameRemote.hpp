@@ -15,6 +15,10 @@ namespace MikuMikuDesktopPerch
     {
         bool on=false;
         int first=-1;                 // who starts the first game (You, Her); then it alternates
+        // Card games: both deal from the same seed (each side gave half), the inviter's table
+        // as it comes, the other's with the two seats swapped; the next game's seed follows.
+        std::uint32_t seed=0;
+        bool swapped=false;
         bool autoplay=false;          // diagnostics: our moves and "again" by themselves
         std::function<void(const std::vector<std::uint8_t>& move)> sendMove;
         std::function<void()> sendAgain;            // ready for the next game
@@ -30,6 +34,9 @@ namespace MikuMikuDesktopPerch
         std::wstring note,results;
         unsigned long long autoAt=0;
         void Open(){*this={};}
-        void NewGame(unsigned long long now){ownAgain=theirAgain=resultTold=false;autoAt=now+400;}
+        int games=0;                  // games started since the window opened
+        void NewGame(unsigned long long now){ownAgain=theirAgain=resultTold=false;autoAt=now+400;++games;}
+        // The seed for the game about to start (NewGame not yet called for it).
+        static std::uint32_t SeedFor(std::uint32_t seed,int game){return seed^(0x9E3779B9u*static_cast<std::uint32_t>(game+1));}
     };
 }

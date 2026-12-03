@@ -121,7 +121,7 @@ namespace MikuMikuDesktopPerch::Poker
         return best;
     }
 
-    void Table::NewGame(std::uint32_t seed,double howCarefully)
+    void Table::NewGame(std::uint32_t seed,double howCarefully,bool swapped)
     {
         rng.seed(seed);
         think.seed(seed^0x5bd1e995u);
@@ -130,6 +130,7 @@ namespace MikuMikuDesktopPerch::Poker
         hand=0;
         // Who holds the button first is drawn; NextHand passes it, so start from the other.
         button=(rng()&1)?You:Her;
+        if(swapped)button=Other(button);
         moves=0;
         holes[0].clear();holes[1].clear();
         board.clear();
@@ -187,7 +188,10 @@ namespace MikuMikuDesktopPerch::Poker
 
     void Table::DealHand()
     {
-        // A fresh shuffle every hand (the cards stacked for a check coming first).
+        // A fresh shuffle every hand (the cards stacked for a check coming first), from the deck
+        // in order: how the cards came back must not matter (the two seats are swapped on the
+        // other side of a game over the visit link).
+        std::sort(deck.begin(),deck.end());
         std::shuffle(deck.begin(),deck.end(),rng);
         for(size_t i=0;i<stacked.size();++i)
         {
@@ -309,6 +313,28 @@ namespace MikuMikuDesktopPerch::Poker
         ordered=false;
         Next(who);
         ++moves;
+    }
+
+    bool Table::PlayHers(Did did,int total)
+    {
+        if(phase!=Phase::HerTurn)return false;
+        bluffing=false;
+        switch(did)
+        {
+        case Did::Fold:
+            if(ToCall(Her)<=0)return false;
+            Fold();
+            return true;
+        case Did::Call:
+            CheckCall();
+            return true;
+        case Did::Raise:
+            if(!CanRaise(Her)||total<MinRaiseTo(Her)||total>MaxRaiseTo(Her))return false;
+            RaiseTo(total);
+            return true;
+        default:
+            return false;
+        }
     }
 
     void Table::Next(int who)

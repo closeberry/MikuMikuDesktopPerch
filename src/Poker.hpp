@@ -43,7 +43,9 @@ namespace MikuMikuDesktopPerch::Poker
     {
     public:
         // care: how carefully she plays (1: her best; less: now and then a looser choice).
-        void NewGame(std::uint32_t seed,double care=1);
+        // swapped: the two seats the other way round (a game over the visit link, the other side
+        // dealing from the same seed: its "you" is her here).
+        void NewGame(std::uint32_t seed,double care=1,bool swapped=false);
         void NextHand();
 
         Phase Now() const {return phase;}
@@ -75,6 +77,9 @@ namespace MikuMikuDesktopPerch::Poker
         void Fold();
         void CheckCall();
         void RaiseTo(int total);
+        // HerTurn: what she does, chosen by someone else (a game over the visit link): Fold,
+        // Check/Call or Raise to total (exactly, within its bounds). False when it may not be.
+        bool PlayHers(Did did,int total);
         // Dealing or HerTurn: one step (cards dealt, the showdown, or her choice carried out).
         void Step();
         // HerTurn: what she will do at the next Step (chosen once).

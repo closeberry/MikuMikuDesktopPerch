@@ -68,6 +68,9 @@ namespace MikuMikuDesktopPerch
             GinRummyOpponent her;
             std::unique_ptr<Bitmap> face;
             std::function<void()> onEnd;
+            GameRemoteState remote;   // playing someone else (her.remote.on)
+            std::uint64_t shown2D=0;   // in 2D: what was last painted (Shown), and when
+            ULONGLONG shown2DAt=0;
             GinRummy::Table table;
             int lost=0;                // games you lost in a row
             bool gameOverTold=false;
@@ -292,7 +295,8 @@ namespace MikuMikuDesktopPerch
         bool YourDrawNow(){return state.table.Now()==Phase::YourDraw&&Ready();}
         bool YourDiscardNow(){return state.table.Now()==Phase::YourDiscard&&Ready();}
         bool HandShown(){return state.table.Now()==Phase::HandOver&&Ready();}
-        bool EndShown(){return state.table.Now()==Phase::GameOver&&Ready();}
+        bool Over(){return state.table.Now()==Phase::GameOver||state.remote.gone;}
+        bool EndShown(){return Over()&&Ready();}
 
         // Whose cards are sorted how: the melds, what was laid off on the other's (once a hand
         // is over), the rest in order of rank.
@@ -942,7 +946,7 @@ namespace MikuMikuDesktopPerch
             if(state.her.model)state.her.model->SetSolids({});
             if(state.her.model&&state.tell!=Expression::Neutral)state.her.model->SetExpression(Expression::Neutral,false);
             state.tell=Expression::Neutral;
-            if(state.afterword.empty()&&state.seen.started&&state.table.Now()!=Phase::GameOver)
+            if(!state.her.remote.on&&state.afterword.empty()&&state.seen.started&&state.table.Now()!=Phase::GameOver)
             {
                 const auto& t=state.table;
                 state.afterword=Fmt(T(L"いま、話し相手とジンラミーをしていたが、途中でやめてデスクトップに戻ってきたところ（話し相手は{0}点、あなたは{1}点だった）。そのことを話し相手にひと言（1〜2文）",
@@ -957,11 +961,18 @@ namespace MikuMikuDesktopPerch
 
         void Prefetch();
 
+        // Ours to them (playing someone else).
+        void Send(std::initializer_list<std::uint8_t> bytes)
+        {
+            if(state.her.remote.on&&state.her.remote.sendMove)state.her.remote.sendMove(std::vector<std::uint8_t>(bytes));
+        }
+
         void NewGame()
         {
             state.gameOverTold=false;
             std::random_device device;
-            state.table.NewGame(device(),std::max(LeastCare,Care-LessPerBond*state.her.bond-LessPerLoss*state.lost));
+            if(state.her.remote.on)state.table.NewGame(GameRemoteState::SeedFor(state.her.remote.seed,state.remote.games),1,state.her.remote.swapped);
+            else state.table.NewGame(device(),std::max(LeastCare,Care-LessPerBond*state.her.bond-LessPerLoss*state.lost));
             state.hover=-1;
             state.hoverCard=-1;
             state.knocking=false;
@@ -977,7 +988,8 @@ namespace MikuMikuDesktopPerch
             state.afterwordLine.clear();
             state.plannedFor=state.reachedFor=-1;
             state.tellFor=-1;
-            Prefetch();
+            state.remote.NewGame(GetTickCount64());
+            if(!state.her.remote.on)Prefetch();
         }
 
         // After a move of yours: the next waits a moment.
@@ -992,6 +1004,16 @@ namespace MikuMikuDesktopPerch
         void Continue()
         {
             auto& t=state.table;
+            if(state.remote.gone){Finish();return;}
+            if(state.her.remote.on&&EndShown())
+            {
+                // The next game starts once both have asked for it.
+                if(!state.remote.ownAgain&&state.her.remote.sendAgain)state.her.remote.sendAgain();
+                state.remote.ownAgain=true;
+                if(state.remote.theirAgain)NewGame();
+                Redraw();
+                return;
+            }
             if(HandShown()){t.NextHand();state.knocking=false;state.nearTold=false;Moved();}
             else if(EndShown())NewGame();
             Redraw();
@@ -1007,9 +1029,9 @@ namespace MikuMikuDesktopPerch
                 return;
             }
             if(!YourDrawNow())return;
-            if(act==Act::Stock&&t.CanDrawStock()){t.DrawStock();Moved();}
-            else if(act==Act::Take&&t.CanTakeDiscard()){t.TakeDiscard();Moved();Say(L"相手が捨て札を取った",2,0.3);}
-            else if(act==Act::Pass&&t.InOffer()){t.Pass();Moved();}
+            if(act==Act::Stock&&t.CanDrawStock()){Send({1,0});t.DrawStock();Moved();}
+            else if(act==Act::Take&&t.CanTakeDiscard()){Send({2,0});t.TakeDiscard();Moved();Say(L"相手が捨て札を取った",2,0.3);}
+            else if(act==Act::Pass&&t.InOffer()){Send({3,0});t.Pass();Moved();}
         }
 
         // Discarding a card of yours (when knocking, only one that allows it).
@@ -1018,6 +1040,7 @@ namespace MikuMikuDesktopPerch
             auto& t=state.table;
             if(!YourDiscardNow()||!t.CanDiscard(card))return;
             if(state.knocking&&!t.CanKnockWith(card))return;
+            Send({static_cast<std::uint8_t>(state.knocking?5:4),static_cast<std::uint8_t>(card)});
             t.Discard(card,state.knocking);
             state.knocking=false;
             state.hoverCard=-1;
@@ -1075,6 +1098,7 @@ namespace MikuMikuDesktopPerch
         void Happened(int weight,const std::wstring& facts,const std::wstring& feel,const wchar_t* scene,
                       const std::wstring& seen,const std::vector<std::wstring>& theirs)
         {
+            if(state.her.remote.on)return;   // someone else, not her
             auto& t=state.table;
             state.words.told+=Fmt(L"  {0} s, weight {1}: {2}\n",{std::to_wstring(static_cast<int>(state.clock)),std::to_wstring(weight),seen});
             if(state.her.onEvent&&!theirs.empty())
@@ -1100,6 +1124,7 @@ namespace MikuMikuDesktopPerch
         // file says otherwise).
         void Say(const wchar_t* name,int weight,double chance)
         {
+            if(state.her.remote.on)return;   // someone else, not her
             if(!state.lines.Roll(name,chance,state.sparkRandom))return;
             GameLine line;
             if(state.lines.Pick(name,state.words.recent,state.sparkRandom,line))SayLine(line,weight);
@@ -1110,6 +1135,7 @@ namespace MikuMikuDesktopPerch
         // about, put on.
         void UpdateTell()
         {
+            if(state.her.remote.on)return;   // someone else, not her
             auto& t=state.table;
             Expression e=Expression::Neutral;
             if(t.Now()==Phase::HandOver)
@@ -1227,13 +1253,100 @@ namespace MikuMikuDesktopPerch
             state.nextAt=std::max(state.nextAt,now+wait);
         }
 
+        // ---- Playing someone else (her.remote) ----
+
+        // Their move played here as hers; false when it cannot be.
+        bool PlayTheirs(const std::vector<std::uint8_t>& move)
+        {
+            auto& t=state.table;
+            // What (1 stock, 2 discard pile, 3 pass, 4 discard, 5 knock), then the card.
+            if(move.size()!=2||move[1]>=GinRummy::Cards)return false;
+            return t.PlayHers(move[0],move[1]);
+        }
+
+        // Their next move may be played now.
+        bool TheirsDue(const std::vector<std::uint8_t>& move)
+        {
+            auto& t=state.table;
+            (void)move;
+            return t.Now()==Phase::HerDraw||t.Now()==Phase::HerDiscard;
+        }
+
+        // Diagnostics: one move of ours made by itself (false: none to make now).
+        bool AutoStep()
+        {
+            auto& t=state.table;
+            if(YourDrawNow())
+            {
+                std::uniform_real_distribution<double> any(0,1);
+                if(t.InOffer()&&!t.CanDrawStock()&&any(state.sparkRandom)<0.7)Do(Act::Pass);
+                else if(t.CanTakeDiscard()&&any(state.sparkRandom)<0.3)Do(Act::Take);
+                else if(t.CanDrawStock())Do(Act::Stock);
+                else if(t.CanTakeDiscard())Do(Act::Take);
+                else Do(Act::Pass);
+                return true;
+            }
+            if(YourDiscardNow())
+            {
+                // The card leaving the fewest points; knocking when it can.
+                int best=-1,least=1<<30;
+                for(int c:t.HandOf(GinRummy::You))
+                {
+                    if(!t.CanDiscard(c))continue;
+                    std::vector<int> left(t.HandOf(GinRummy::You));
+                    left.erase(std::find(left.begin(),left.end(),c));
+                    const int d=GinRummy::Deadwood(left);
+                    if(d<least){least=d;best=c;}
+                }
+                if(best<0)return false;
+                state.knocking=t.CanKnockWith(best);
+                DiscardYours(best);
+                return true;
+            }
+            if(HandShown()){Continue();return true;}
+            return false;
+        }
+
+        std::uint64_t Shown();
+
+        void TickRemote(ULONGLONG now)
+        {
+            auto& t=state.table;
+            auto& r=state.remote;
+            if(now>=state.nextAt&&!r.moves.empty()&&!r.gone&&t.Now()!=Phase::GameOver&&TheirsDue(r.moves.front()))
+            {
+                const auto move=r.moves.front();
+                r.moves.pop_front();
+                if(!PlayTheirs(move))
+                {
+                    r.gone=true;
+                    r.note=T(L"手が相手と食い違いました。ゲームを終えます。",L"The two tables no longer agree: the game ends here.");
+                }
+                state.nextAt=now+150;
+                Redraw();
+            }
+            if(state.her.remote.autoplay&&now>=r.autoAt&&!r.gone)
+            {
+                if(AutoStep())r.autoAt=now+250;
+                else if(EndShown()&&!r.ownAgain){Continue();r.autoAt=now+200;}
+            }
+            if(t.Now()==Phase::GameOver&&!r.resultTold)
+            {
+                r.resultTold=true;
+                const int w=t.Score(GinRummy::You)>t.Score(GinRummy::Her)?GinRummy::You:t.Score(GinRummy::You)<t.Score(GinRummy::Her)?GinRummy::Her:-1;
+                r.results+=w==0?L"W":w==1?L"L":L"D";
+                if(state.her.remote.onResult)state.her.remote.onResult(w);
+            }
+        }
+
         void Tick()
         {
             auto& t=state.table;
             const ULONGLONG now=GetTickCount64();
+            if(state.her.remote.on)TickRemote(now);
             if(Flying())state.nextAt=std::max(state.nextAt,now+120);   // play waits for the cards
             if(!state.said.empty()&&now-state.saidAt>SaidShown){state.said.clear();Redraw();}
-            const bool hers=t.Now()==Phase::Dealing||t.Now()==Phase::HerDraw||t.Now()==Phase::HerDiscard;
+            const bool hers=t.Now()==Phase::Dealing||((t.Now()==Phase::HerDraw||t.Now()==Phase::HerDiscard)&&!state.her.remote.on);
             if(hers&&state.plannedFor!=t.Moves()&&!Flying()&&(!state.renderer||state.entrance==5))Plan(now);
             if(hers&&state.plannedFor==t.Moves()&&now>=state.nextAt&&(!state.renderer||state.entrance==5))
             {
@@ -1255,14 +1368,20 @@ namespace MikuMikuDesktopPerch
                 if(!state.words.waiting&&now-state.words.since>WordsHold)Say(L"配る",2,0.3);
             }
             UpdateTell();
-            if(!state.renderer)Redraw();
+            if(!state.renderer)
+            {
+                // In 2D, painted when what it shows changes (and each second): painting at every
+                // tick kept the app's own loop from its frames on a large screen.
+                const std::uint64_t shown=Shown();
+                if(shown!=state.shown2D||now-state.shown2DAt>1000){state.shown2D=shown;state.shown2DAt=now;Redraw();}
+            }
             Listen();
             if(!state.renderer)state.voice.Tick(0.04);   // (at the 3D table the model's frame ticks it)
             NoticeWords();
             if(t.Now()==Phase::GameOver&&!state.gameOverTold)
             {
                 state.gameOverTold=true;
-                if(state.her.onGameOver)state.her.onGameOver();
+                if(state.her.onGameOver&&!state.her.remote.on)state.her.onGameOver();
             }
         }
 
@@ -1291,6 +1410,14 @@ namespace MikuMikuDesktopPerch
             FillRound(g,box,14*s,Color(255,40,22,22),Color(255,200,170,90),2*s);
             float y=box.Y+22*s;
             const Color gold(255,240,206,120),white(255,240,240,236),soft(255,200,190,186);
+            if(state.remote.gone&&state.table.Now()!=Phase::GameOver)
+            {
+                // They left (or the line broke) in the middle of a game.
+                Text(g,T(L"ゲーム終了",L"Game ended"),RectF(box.X,box.Y+22*s,w,44*s),32*s,gold,true,StringAlignmentCenter,StringAlignmentNear,true);
+                Text(g,state.remote.note,RectF(box.X+20*s,box.Y+90*s,w-40*s,110*s),22*s,white,false,StringAlignmentCenter,StringAlignmentNear,true);
+                Text(g,T(L"Enter／Esc：閉じる",L"Enter / Esc: close"),RectF(box.X,box.GetBottom()-44*s,w,30*s),17*s,soft,false,StringAlignmentCenter);
+                return;
+            }
             Text(g,T(L"勝負あり",L"Game over"),RectF(box.X,y,w,44*s),32*s,gold,true,StringAlignmentCenter,StringAlignmentNear,true);
             y+=66*s;
             const int you=t.Score(GinRummy::You),her=t.Score(GinRummy::Her);
@@ -1298,7 +1425,10 @@ namespace MikuMikuDesktopPerch
             y+=82*s;
             if(you>her)Runs(g,{{T(L"あなたの勝ち！",L"You win!")}},RectF(box.X,y,w,48*s),32*s,gold);
             else Runs(g,{{HerName()},{T(L"の勝ち",L" wins")}},RectF(box.X,y,w,48*s),32*s,gold);
-            Text(g,T(L"Enter：もう一度　Esc：閉じる",L"Enter: play again   Esc: close"),RectF(box.X,box.GetBottom()-44*s,w,30*s),17*s,soft,false,StringAlignmentCenter);
+            std::wstring hint=T(L"Enter：もう一度　Esc：閉じる",L"Enter: play again   Esc: close");
+            if(state.her.remote.on&&state.remote.ownAgain)hint=Fmt(T(L"{0}を待っています…　Esc：閉じる",L"Waiting for {0}...   Esc: close"),{HerName()});
+            else if(state.her.remote.on&&state.remote.theirAgain)hint=Fmt(T(L"{0}はもう一度を待っています　Enter：もう一度　Esc：閉じる",L"{0} wants another game   Enter: play again   Esc: close"),{HerName()});
+            Text(g,hint,RectF(box.X,box.GetBottom()-44*s,w,30*s),17*s,soft,false,StringAlignmentCenter);
         }
 
         // How the game goes.
@@ -1598,6 +1728,7 @@ namespace MikuMikuDesktopPerch
         {
             auto& t=state.table;
             ShownKey k;
+            k(state.remote.gone,state.remote.ownAgain,state.remote.theirAgain,state.remote.moves.size());
             k(t.Now(),t.Moves(),t.HandNumber(),t.Dealer(),t.Score(GinRummy::You),t.Score(GinRummy::Her),t.Top(),t.JustDrawn(),t.Turns(),t.InOffer(),t.Stock().size(),t.HandOf(GinRummy::You));
             k(Waiting(),Flying(),state.hover,state.hoverCard,state.knocking,state.said,state.help,state.confirmQuit);
             k.Words(state.words.text,state.words.shown,static_cast<float>(state.besideHead.x),static_cast<float>(state.headScreen.y),2*Scale());
@@ -1636,7 +1767,7 @@ namespace MikuMikuDesktopPerch
             }
             if(key==VK_TAB){state.help=!state.help;Redraw();return;}
             if(state.help){if(key==VK_ESCAPE){state.help=false;Redraw();}return;}
-            if(t.Now()==Phase::GameOver)
+            if(Over())
             {
                 if((key==VK_RETURN||key==VK_SPACE)&&EndShown())Continue();
                 else if(key==VK_ESCAPE)Finish();
@@ -1715,7 +1846,7 @@ namespace MikuMikuDesktopPerch
                     for(const auto& [c,box]:state.cardBoxes)if(box.Contains(x,y))card=c;
                     if(card>=0){DiscardYours(card);return 0;}
                 }
-                if(t.Now()==Phase::GameOver){if(EndShown())Continue();return 0;}
+                if(Over()){if(EndShown())Continue();return 0;}
                 if(const int b=ButtonAt(x,y);b>=0&&state.buttons[static_cast<size_t>(b)].on)
                 {
                     const Button k=state.buttons[static_cast<size_t>(b)];
@@ -2226,6 +2357,29 @@ namespace MikuMikuDesktopPerch
         return SavePng(shot,path);
     }
 
+    void GinRummyRemoteMove(const std::vector<std::uint8_t>& move)
+    {
+        if(state.window&&state.her.remote.on&&state.remote.moves.size()<64)state.remote.moves.push_back(move);
+    }
+
+    void GinRummyRemoteAgain()
+    {
+        if(!state.window||!state.her.remote.on)return;
+        state.remote.theirAgain=true;
+        if(state.remote.ownAgain&&state.table.Now()==Phase::GameOver)NewGame();
+        Redraw();
+    }
+
+    void GinRummyRemoteGone(const std::wstring& why)
+    {
+        if(!state.window||!state.her.remote.on||state.remote.gone)return;
+        state.remote.gone=true;
+        state.remote.note=why;
+        Redraw();
+    }
+
+    std::wstring GinRummyRemoteResults(){auto& t=state.table;(void)t;return state.remote.results+Fmt(L" [hand {0}, score {1}/{2}, phase {3}, stock {4}]",{std::to_wstring(t.HandNumber()),std::to_wstring(t.Score(GinRummy::You)),std::to_wstring(t.Score(GinRummy::Her)),std::to_wstring(static_cast<int>(t.Now())),std::to_wstring(t.Stock().size())});}
+
     void ShowGinRummyWindow(HWND owner,const GinRummyOpponent& her,std::function<void()> onEnd)
     {
         if(state.window)
@@ -2249,6 +2403,7 @@ namespace MikuMikuDesktopPerch
             registered=true;
         }
         state.her=her;
+        state.remote.Open();
         state.onEnd=std::move(onEnd);
         state.face.reset();
         if(her.faceSize>0&&her.face.size()>=static_cast<size_t>(her.faceSize)*her.faceSize*4)

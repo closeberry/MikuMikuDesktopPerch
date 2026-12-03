@@ -57,7 +57,9 @@ namespace MikuMikuDesktopPerch::GinRummy
     {
     public:
         // care: how carefully she plays (1: her best; less: now and then a looser choice).
-        void NewGame(std::uint32_t seed,double care=1);
+        // swapped: the two seats the other way round (a game over the visit link, the other side
+        // dealing from the same seed: its "you" is her here).
+        void NewGame(std::uint32_t seed,double care=1,bool swapped=false);
         void NextHand();
 
         Phase Now() const {return phase;}
@@ -86,6 +88,10 @@ namespace MikuMikuDesktopPerch::GinRummy
         void TakeDiscard();
         void Pass();
         void Discard(int card,bool knock=false);
+        // HerDraw, HerDiscard: what she does, chosen by someone else (a game over the visit link):
+        // what 1 the stock, 2 the discard, 3 pass (the offer), 4 discard card, 5 knock with card.
+        // False when it may not be done now.
+        bool PlayHers(int what,int card);
         // Dealing, HerDraw, HerDiscard: one step (the deal, or her choice carried out).
         void Step();
         // What she will do at the next Step: draw: she takes the discard, or passes in the offer;

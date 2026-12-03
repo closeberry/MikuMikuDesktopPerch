@@ -86,7 +86,10 @@ namespace MikuMikuDesktopPerch::Hanafuda
     {
     public:
         // care: how carefully she plays (1: her best; less: now and then a looser card or call).
-        void NewGame(std::uint32_t seed,double care);
+        // swapped: the two seats the other way round (a game over the visit link, the other side
+        // dealing from the same seed: its "you" is her here). remote: her turns are played by
+        // someone else (PlayHers), her koi-koi too.
+        void NewGame(std::uint32_t seed,double care,bool swapped=false,bool remote=false);
         void NextRound();
 
         Phase Now() const {return phase;}
@@ -120,6 +123,12 @@ namespace MikuMikuDesktopPerch::Hanafuda
         void Koi(bool goOn);
         // HerTurn: her card from her hand, then the pile's.
         void Step();
+        // HerTurn, played by someone else (remote): what 1 play card from her hand, 2 turn up the
+        // pile's top, 3 koi-koi (value 1) or stop (0), 4 pick the field card at index value for
+        // the card waiting (one that matches two). False when it may not be done now.
+        bool PlayHers(int what,int value);
+        // HerTurn (remote): her koi-koi or stop is awaited.
+        bool HerKoiAwaited() const {return herKoi;}
         // Your step played as she would play it, at her best (diagnostics).
         void PlayForYou();
 
@@ -127,8 +136,11 @@ namespace MikuMikuDesktopPerch::Hanafuda
         bool Consistent() const;
 
     private:
-        std::mt19937 rng;
+        std::mt19937 rng,dealing;      // her choices; the deal (alike on both sides of a visit's game)
         double care=1;
+        bool remote=false,herKoi=false;
+        int herPending=-1;            // remote: her card waiting for its pick
+        bool herPendingDrawn=false;
         std::array<Seat,2> seats;
         std::vector<int> field,pile;
         int round=1,dealer=You;

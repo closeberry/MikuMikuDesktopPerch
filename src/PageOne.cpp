@@ -28,7 +28,7 @@ namespace MikuMikuDesktopPerch::PageOne
         return r;
     }
 
-    void Table::NewGame(std::uint32_t seed,double howCarefully)
+    void Table::NewGame(std::uint32_t seed,double howCarefully,bool swapped)
     {
         rng.seed(seed);
         think.seed(seed^0x5bd1e995u);
@@ -36,6 +36,7 @@ namespace MikuMikuDesktopPerch::PageOne
         scores={};
         handNumber=0;
         dealer=(rng()&1)?You:Her;   // NextHand passes the deal, so this is drawn
+        if(swapped)dealer=Other(dealer);
         moves=0;
         stacked.clear();
         hands[0].clear();hands[1].clear();
@@ -75,6 +76,9 @@ namespace MikuMikuDesktopPerch::PageOne
 
     void Table::Deal()
     {
+        // From the deck in order: how the cards came back must not matter (the seats are swapped
+        // on the other side of a game over the visit link).
+        std::sort(stock.begin(),stock.end());
         std::shuffle(stock.begin(),stock.end(),rng);
         for(size_t i=0;i<stacked.size();++i)
         {
@@ -257,6 +261,22 @@ namespace MikuMikuDesktopPerch::PageOne
         did[toAct]=Did::Kept;
         ++moves;
         PassTurn();
+    }
+
+    bool Table::PlayHers(int what,int card,int named,bool call)
+    {
+        if((phase!=Phase::HerTurn&&phase!=Phase::HerDrawn)||toAct!=Her)return false;
+        switch(what)
+        {
+        case 1:
+            if(!CanPlay(card)||named<-1||named>3||(IsWild(card)&&hands[Her].size()>1&&named<0))return false;
+            Play(card,named,call);
+            return true;
+        case 2:if(phase!=Phase::HerTurn||!CanDraw())return false;Draw();return true;
+        case 3:if(!CanKeep())return false;Keep();return true;
+        case 4:if(!CanCatch(Her))return false;Catch(Her);return true;
+        }
+        return false;
     }
 
     void Table::Catch(int who)

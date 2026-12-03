@@ -4,6 +4,7 @@
 #include <functional>
 #include <string>
 #include <vector>
+#include "GameRemote.hpp"
 
 namespace MikuMikuDesktopPerch
 {
@@ -41,6 +42,8 @@ namespace MikuMikuDesktopPerch
         std::wstring linesFile,styleKey;
         // The user's own lines (JSON; docs/GameLines.md), when there is such a file.
         std::wstring ownLinesFile;
+        // Playing someone else over the visit link instead of her (GameRemote.hpp).
+        GameRemote remote;
         // Her line said aloud in her voice (the voice engine), when speaking aloud is on; an empty
         // line stops what she is saying.
         std::function<void(const std::wstring& line)> speak;
@@ -51,6 +54,14 @@ namespace MikuMikuDesktopPerch
     bool OldMaidWindowOpen();
     HWND OldMaidWindowHandle();
     bool OldMaidWindowRect(RECT& r);
+
+    // Playing someone else (remote): their move (as they packed it), their "again", and their
+    // leaving (why, said at the table).
+    void OldMaidRemoteMove(const std::vector<std::uint8_t>& move);
+    void OldMaidRemoteAgain();
+    void OldMaidRemoteGone(const std::wstring& why);
+    // Games played with someone else since the window opened, one each (diagnostics).
+    std::wstring OldMaidRemoteResults();
 
     // After the window closes: what to say on the game (a stage direction for the LLM, and her
     // own line without it). False when there was none.

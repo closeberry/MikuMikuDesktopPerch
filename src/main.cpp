@@ -103,7 +103,7 @@ namespace
                       IdOpenClickMotion,IdCloseClickMotion,IdWindowMode,IdStayPut,IdWalkLeft,IdWalkRight,IdSettings,IdExit,IdTalk,
                       IdOpenWalkMotion,IdOpenRunMotion,IdCloseGaitMotion,IdOpenFaceMotion,IdCloseFaceMotion,IdAddCharacter,IdRemoveCharacter,IdPlanner,IdCancelTimers,IdFocus,
                       IdOpenWindowMotion,IdAddWindowMotion,IdCloseWindowMotion,IdResetPose,IdResetPoseAll,IdAlbumShot,IdOpenAlbum,IdDungeon,IdMahjong,IdAirHockey,IdTableTennis,IdBowling,IdRuins,IdHanafuda,IdOthello,IdGomoku,IdShogi,IdHexWar,IdBlackjack,IdOldMaid,IdPoker,IdGinRummy,IdPageOne,IdBlockTower,IdChess,IdSolitaire,IdForts,IdGolf,IdGolf3,IdGolf3Random,IdGolf6,
-                      IdVisitListen,IdVisitJoin,IdVisitLeave,IdVisitWave,IdVisitNod,IdVisitClap,IdVisitPeace,IdVisitSurprised,IdVisitThumbsUp,IdVisitOthello,IdVisitGomoku,IdVisitShogi,IdVisitChess};
+                      IdVisitListen,IdVisitJoin,IdVisitLeave,IdVisitWave,IdVisitNod,IdVisitClap,IdVisitPeace,IdVisitSurprised,IdVisitThumbsUp,IdVisitOthello,IdVisitGomoku,IdVisitShogi,IdVisitChess,IdVisitCards};   // IdVisitCards + n: the card games (VisitCardGames)
     constexpr UINT IdTimerMinutes=300;      // + minutes: the menu's quick timers
     constexpr UINT IdTreasure=600;          // + the treasure's place in Dungeon::TreasureBook: look at it
     constexpr double LookIdleSeconds=8.0;   // stop following a cursor that has not moved for this long
@@ -415,6 +415,13 @@ namespace
     void EndVisit();
     // The board games played with them (the games section, by EndVisit).
     constexpr std::uint8_t GameOthello=1,GameGomoku=2,GameShogi=3,GameChess=4;
+    // The card games (dealt alike on both sides from a seed each gives half of), in the menu's order.
+    constexpr std::uint8_t GamePoker=5;
+    constexpr std::uint8_t GameGinRummy=6;
+    constexpr std::uint8_t GamePageOne=7;
+    constexpr std::uint8_t GameOldMaid=8;
+    constexpr std::uint8_t GameHanafuda=9;
+    constexpr std::uint8_t VisitCardGames[]={GamePoker,GameGinRummy,GamePageOne,GameOldMaid,GameHanafuda};
     std::wstring GameTitle(std::uint8_t game);
     bool GameBusy();
     struct VisitState
@@ -437,6 +444,7 @@ namespace
         // Games together (the board only; the two watch from the desktop): an invitation of
         // ours waiting for its answer, one of theirs being answered (the box under ours).
         bool invited=false,inviterBlack=false;   // inviterBlack: we start first
+        std::uint32_t seedHalf=0;              // our half of a card game's seed (the inviter's)
         std::uint8_t game=0;                   // the game invited to, or open (GameOthello...)
         ChoiceBox answer;
         bool answering=false;
@@ -1915,6 +1923,8 @@ namespace
                     const UINT busy=talking||visit.gameOpen||GameBusy()?MF_GRAYED:0;
                     const std::pair<UINT,std::uint8_t> offered[]={{IdVisitOthello,GameOthello},{IdVisitGomoku,GameGomoku},{IdVisitShogi,GameShogi},{IdVisitChess,GameChess}};
                     for(const auto& [id,game]:offered)AppendMenuW(games,MF_STRING|busy,id,GameTitle(game).c_str());
+                    AppendMenuW(games,MF_SEPARATOR,0,nullptr);
+                    for(size_t i=0;i<std::size(VisitCardGames);++i)AppendMenuW(games,MF_STRING|busy,IdVisitCards+static_cast<UINT>(i),GameTitle(VisitCardGames[i]).c_str());
                     AppendMenuW(visiting,MF_POPUP|busy,reinterpret_cast<UINT_PTR>(games),T(L"ゲームに誘う",L"Invite to a game"));
                 }
                 AppendMenuW(visiting,MF_SEPARATOR,0,nullptr);
@@ -6083,6 +6093,11 @@ namespace
         case GameGomoku:return T(L"五目並べ",L"Gomoku");
         case GameShogi:return T(L"将棋",L"Shogi");
         case GameChess:return T(L"チェス",L"Chess");
+        case GameHanafuda:return T(L"花札（こいこい）",L"Hanafuda (koi-koi)");
+        case GameOldMaid:return T(L"ババ抜き",L"Old Maid");
+        case GamePageOne:return T(L"ページワン",L"Page One");
+        case GameGinRummy:return T(L"ジンラミー",L"Gin rummy");
+        case GamePoker:return T(L"ポーカー",L"Poker");
         }
         return {};
     }
@@ -6093,6 +6108,11 @@ namespace
         if(name==L"gomoku")return GameGomoku;
         if(name==L"shogi")return GameShogi;
         if(name==L"chess")return GameChess;
+        if(name==L"hanafuda")return GameHanafuda;
+        if(name==L"oldmaid")return GameOldMaid;
+        if(name==L"pageone")return GamePageOne;
+        if(name==L"ginrummy")return GameGinRummy;
+        if(name==L"poker")return GamePoker;
         return 0;
     }
 
@@ -6200,7 +6220,23 @@ namespace
     }
 
     // A board game with them other than Reversi (GameRemote): first, who starts the first game.
-    void OpenTogether(std::uint8_t game,int first)
+    // A card game's seed from the two halves (the inviter's first): the same on both sides.
+    std::uint32_t SharedSeed(std::uint32_t inviter,std::uint32_t accepter)
+    {
+        std::uint32_t x=inviter^(accepter*0x85EBCA6Bu+0x7F4A7C15u);
+        x^=x>>16;x*=0x7FEB352Du;x^=x>>15;x*=0x846CA68Bu;x^=x>>16;
+        return x;
+    }
+
+    std::vector<std::uint8_t> Le32(std::uint32_t v){return {static_cast<std::uint8_t>(v),static_cast<std::uint8_t>(v>>8),static_cast<std::uint8_t>(v>>16),static_cast<std::uint8_t>(v>>24)};}
+    std::uint32_t ReadLe32(const std::vector<std::uint8_t>& m,size_t at){return m.size()<at+4?0:m[at]|m[at+1]<<8|m[at+2]<<16|static_cast<std::uint32_t>(m[at+3])<<24;}
+
+    void SendGameBytes(std::vector<std::uint8_t> body)
+    {
+        if(visit.link)visit.link->SendGame(body);
+    }
+
+    void OpenTogether(std::uint8_t game,int first,std::uint32_t seed=0,bool swapped=false)
     {
         if(game==GameOthello){OpenTogetherOthello(first);return;}
         if(app.mascots.empty()||!visit.link)return;
@@ -6211,6 +6247,8 @@ namespace
             VisitorFace(them.face,them.faceSize);
             them.remote.on=true;
             them.remote.first=first;
+            them.remote.seed=seed;
+            them.remote.swapped=swapped;
             them.remote.autoplay=visit.autoPlay;
             them.remote.sendMove=[](const std::vector<std::uint8_t>& move){
                 if(!visit.link)return;
@@ -6241,6 +6279,11 @@ namespace
         case GameGomoku:{GomokuOpponent them;fill(them);ShowGomokuWindow(me.hwnd,them,onEnd);break;}
         case GameShogi:{ShogiOpponent them;fill(them);ShowShogiWindow(me.hwnd,them,onEnd);break;}
         case GameChess:{ChessOpponent them;fill(them);ShowChessWindow(me.hwnd,them,onEnd);break;}
+        case GameHanafuda:{HanafudaOpponent them;fill(them);ShowHanafudaWindow(me.hwnd,them,onEnd);break;}
+        case GameOldMaid:{OldMaidOpponent them;fill(them);ShowOldMaidWindow(me.hwnd,them,onEnd);break;}
+        case GamePageOne:{PageOneOpponent them;fill(them);ShowPageOneWindow(me.hwnd,them,onEnd);break;}
+        case GameGinRummy:{GinRummyOpponent them;fill(them);ShowGinRummyWindow(me.hwnd,them,onEnd);break;}
+        case GamePoker:{PokerOpponent them;fill(them);ShowPokerWindow(me.hwnd,them,onEnd);break;}
         default:visit.gameOpen=false;visit.game=0;break;
         }
     }
@@ -6252,6 +6295,11 @@ namespace
         GomokuRemoteGone(why);
         ShogiRemoteGone(why);
         ChessRemoteGone(why);
+        HanafudaRemoteGone(why);
+        OldMaidRemoteGone(why);
+        PageOneRemoteGone(why);
+        GinRummyRemoteGone(why);
+        PokerRemoteGone(why);
     }
 
     void InviteToGame(std::uint8_t game)
@@ -6261,7 +6309,11 @@ namespace
         visit.inviterBlack=device()%2==0;
         visit.invited=true;
         visit.game=game;
-        SendGame({GameInvite,game,static_cast<std::uint8_t>(visit.inviterBlack?1:0)});
+        visit.seedHalf=device();
+        std::vector<std::uint8_t> invite{GameInvite,game,static_cast<std::uint8_t>(visit.inviterBlack?1:0)};
+        const auto half=Le32(visit.seedHalf);
+        invite.insert(invite.end(),half.begin(),half.end());
+        SendGameBytes(invite);
         if(!app.mascots.empty())app.mascots.front()->bubble.ShowNotice(Fmt(T(L"{0}を{1}に誘いました。",L"Invited {0} to {1}."),{visit.link->PeerName(),GameTitle(game)}));
         Trace(L"%.1f visit: invited to %s",app.clock,GameTitle(game).c_str());
     }
@@ -6281,16 +6333,20 @@ namespace
                 if(m.size()<3||GameTitle(m[1]).empty()||visit.gameOpen||visit.answering||visit.invited||GameBusy()){SendGame({GameDecline});break;}
                 const std::uint8_t game=m[1];
                 const int black=m[2]?1:0;   // the inviter is "her" here (You 0, Her 1)
-                if(visit.autoPlay){SendGame({GameAccept,game});OpenTogether(game,black);break;}
+                // A card game's seed: theirs and ours (sent with the acceptance); our seats swapped.
+                const std::uint32_t theirHalf=ReadLe32(m,3),ourHalf=std::random_device{}();
+                const std::uint32_t seed=SharedSeed(theirHalf,ourHalf);
+                auto accept=[game,ourHalf]{std::vector<std::uint8_t> a{GameAccept,game};const auto h=Le32(ourHalf);a.insert(a.end(),h.begin(),h.end());SendGameBytes(a);};
+                if(visit.autoPlay){accept();OpenTogether(game,black,seed,true);break;}
                 visit.answering=true;
                 me.bubble.ShowNotice(Fmt(T(L"{0}から{1}のお誘いです。",L"{0} invites you to {1}."),{peer,GameTitle(game)}));
                 const RECT r=FrameRect(me);
                 const POINT ground=GroundPointOnScreen(me);
-                visit.answer.Open(me.hwnd,{(r.left+r.right)/2,ground.y-static_cast<LONG>(ModelHeightPixels(me)*0.12)},T(L"受ける",L"Accept"),T(L"断る",L"Decline"),[black,game](bool yes){
+                visit.answer.Open(me.hwnd,{(r.left+r.right)/2,ground.y-static_cast<LONG>(ModelHeightPixels(me)*0.12)},T(L"受ける",L"Accept"),T(L"断る",L"Decline"),[black,game,seed,accept](bool yes){
                     visit.answering=false;
                     if(!yes||GameBusy()||visit.gameOpen){SendGame({GameDecline});return;}
-                    SendGame({GameAccept,game});
-                    OpenTogether(game,black);
+                    accept();
+                    OpenTogether(game,black,seed,true);
                 });
                 break;
             }
@@ -6298,7 +6354,7 @@ namespace
                 if(!visit.invited||m.size()<2||m[1]!=visit.game)break;
                 visit.invited=false;
                 if(GameBusy()){SendGame({GameLeave});break;}
-                OpenTogether(visit.game,visit.inviterBlack?0:1);
+                OpenTogether(visit.game,visit.inviterBlack?0:1,SharedSeed(visit.seedHalf,ReadLe32(m,2)),false);
                 break;
             case GameDecline:
                 if(!visit.invited)break;
@@ -6313,6 +6369,11 @@ namespace
                     if(visit.game==GameGomoku)GomokuRemoteMove(move);
                     else if(visit.game==GameShogi)ShogiRemoteMove(move);
                     else if(visit.game==GameChess)ChessRemoteMove(move);
+                    else if(visit.game==GameHanafuda)HanafudaRemoteMove(move);
+                    else if(visit.game==GameOldMaid)OldMaidRemoteMove(move);
+                    else if(visit.game==GamePageOne)PageOneRemoteMove(move);
+                    else if(visit.game==GameGinRummy)GinRummyRemoteMove(move);
+                    else if(visit.game==GamePoker)PokerRemoteMove(move);
                 }
                 break;
             case GameAgain:
@@ -6320,6 +6381,11 @@ namespace
                 else if(visit.game==GameGomoku)GomokuRemoteAgain();
                 else if(visit.game==GameShogi)ShogiRemoteAgain();
                 else if(visit.game==GameChess)ChessRemoteAgain();
+                else if(visit.game==GameHanafuda)HanafudaRemoteAgain();
+                else if(visit.game==GameOldMaid)OldMaidRemoteAgain();
+                else if(visit.game==GamePageOne)PageOneRemoteAgain();
+                else if(visit.game==GameGinRummy)GinRummyRemoteAgain();
+                else if(visit.game==GamePoker)PokerRemoteAgain();
                 break;
             case GameLeave:
                 GamesGone(Fmt(T(L"{0}が席を立ちました。",L"{0} has left the board."),{peer}));
@@ -6902,6 +6968,9 @@ namespace
         case IdVisitGomoku:InviteToGame(GameGomoku);break;
         case IdVisitShogi:InviteToGame(GameShogi);break;
         case IdVisitChess:InviteToGame(GameChess);break;
+        default:
+            if(id>=IdVisitCards&&id<IdVisitCards+std::size(VisitCardGames)){InviteToGame(VisitCardGames[id-IdVisitCards]);break;}
+            break;
         case IdVisitWave:case IdVisitNod:case IdVisitClap:case IdVisitPeace:case IdVisitSurprised:case IdVisitThumbsUp:
         {
             // Done by ours here: the other side sees it in her picture.
@@ -9952,8 +10021,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
                         fwprintf(info,L"visit motion per tick: 10%% %.2f, 25%% %.2f, 50%% %.2f, 75%% %.2f, 90%% %.2f, 99%% %.2f\n",at(0.1),at(0.25),at(0.5),at(0.75),at(0.9),at(0.99));
                     }
                     fwprintf(info,L"visit safety: code %s, %d of hers passed over, %d frames she was taken down while the line was up\n",visit.link->Code().c_str(),visit.refused,visit.hiddenFrames);
-                    fwprintf(info,L"visit games: Reversi results (ours-theirs) %s; gomoku %s, shogi %s, chess %s (W/L/D ours); board open %d; their face %d px\n",
-                             OthelloRemoteResults().c_str(),GomokuRemoteResults().c_str(),ShogiRemoteResults().c_str(),ChessRemoteResults().c_str(),visit.gameOpen?1:0,
+                    fwprintf(info,L"visit games: Reversi results (ours-theirs) %s; gomoku %s, shogi %s, chess %s, poker %s, ginrummy %s, pageone %s, oldmaid %s, hanafuda %s (W/L/D ours); board open %d; their face %d px\n",
+                             OthelloRemoteResults().c_str(),GomokuRemoteResults().c_str(),ShogiRemoteResults().c_str(),ChessRemoteResults().c_str(),PokerRemoteResults().c_str(),GinRummyRemoteResults().c_str(),PageOneRemoteResults().c_str(),OldMaidRemoteResults().c_str(),HanafudaRemoteResults().c_str(),visit.gameOpen?1:0,
                              [](){std::vector<std::uint8_t> f;int side=0;return visit.link->PeerFace(f,side)?side:0;}());
                     fwprintf(info,L"visit floor: ours half %.2f m, theirs half %.2f m, shared half %.2f m; walked back %d times\n",
                              (WorkAreaOfWindow(m).right-WorkAreaOfWindow(m).left)*0.5/(m.pixelsPerUnit/0.08),visit.last.floorHalf,visit.floorHalf,visit.walkedBack);

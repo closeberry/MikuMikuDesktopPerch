@@ -190,13 +190,16 @@ namespace MikuMikuDesktopPerch::Hanafuda
 
     // ---- The table ----
 
-    void Table::NewGame(std::uint32_t seed,double c)
+    void Table::NewGame(std::uint32_t seed,double c,bool swapped,bool playedRemotely)
     {
-        rng.seed(seed);
+        rng.seed(seed^0x5bd1e995u);
+        dealing.seed(seed);
+        remote=playedRemotely;
         care=c;
         seats={};
         round=1;
-        dealer=Roll(0.5)?You:Her;
+        dealer=(dealing()&1)?You:Her;
+        if(swapped)dealer=1-dealer;
         gameOver=false;
         calls=0;
         moves=0;
@@ -218,7 +221,7 @@ namespace MikuMikuDesktopPerch::Hanafuda
         for(;;)
         {
             std::iota(deck.begin(),deck.end(),0);
-            std::shuffle(deck.begin(),deck.end(),rng);
+            std::shuffle(deck.begin(),deck.end(),dealing);
             // Dealt as at a table: to the other, to the field, to the dealer, two at a time.
             for(auto& s:seats){s.hand.clear();s.taken.clear();s.koi=0;s.yakuPoints=0;}
             field.clear();
@@ -239,6 +242,8 @@ namespace MikuMikuDesktopPerch::Hanafuda
         for(auto& s:seats)std::sort(s.hand.begin(),s.hand.end());
         pending=-1;
         herPlayed=false;
+        herKoi=false;
+        herPending=-1;
         planned=plannedPick=-1;
         last={};
         ended={};
@@ -354,6 +359,7 @@ namespace MikuMikuDesktopPerch::Hanafuda
             // With no card left to play, there is nothing to go on for.
             if(me.hand.empty()){if(who==Her)HerSays(L"勝負",L"Stop");Stop(who);return;}
             if(who==You){phase=Phase::YourKoi;return;}
+            if(remote){herKoi=true;return;}   // (PlayHers 3 goes on from here)
             if(WantsKoi(Her,CareNow()))
             {
                 ++me.koi;
@@ -414,6 +420,63 @@ namespace MikuMikuDesktopPerch::Hanafuda
         Lay(Her,card,true,match.size()==2?ChoosePick(Her,card,match):-1);
         herPlayed=false;
         TurnDone(Her);
+    }
+
+    bool Table::PlayHers(int what,int value)
+    {
+        if(phase!=Phase::HerTurn||!remote)return false;
+        auto& hand=seats[Her].hand;
+        switch(what)
+        {
+        case 1:
+        {
+            if(herPlayed||herPending>=0||herKoi)return false;
+            const auto at=std::find(hand.begin(),hand.end(),value);
+            if(at==hand.end())return false;
+            hand.erase(at);
+            if(Matches(value).size()==2){herPending=value;herPendingDrawn=false;return true;}
+            Lay(Her,value,false,-1);
+            herPlayed=true;
+            return true;
+        }
+        case 2:
+        {
+            if(!herPlayed||herPending>=0||herKoi||pile.empty())return false;
+            const int card=pile.back();
+            pile.pop_back();
+            if(Matches(card).size()==2){herPending=card;herPendingDrawn=true;return true;}
+            Lay(Her,card,true,-1);
+            herPlayed=false;
+            TurnDone(Her);
+            return true;
+        }
+        case 3:
+        {
+            if(!herKoi)return false;
+            herKoi=false;
+            auto& me=seats[Her];
+            if(value==0){HerSays(L"勝負",L"Stop");Stop(Her);return true;}
+            ++me.koi;
+            me.yakuPoints=PointsOf(YakuOf(me.taken));
+            HerSays(L"こいこい",L"Koi-koi");
+            if(seats[You].hand.empty()&&seats[Her].hand.empty()){NoOne();return true;}
+            phase=Phase::YourPlay;
+            return true;
+        }
+        case 4:
+        {
+            if(herPending<0)return false;
+            const auto match=Matches(herPending);
+            if(std::find(match.begin(),match.end(),value)==match.end())return false;
+            const bool drawn=herPendingDrawn;
+            Lay(Her,herPending,drawn,value);
+            herPending=-1;
+            if(drawn){herPlayed=false;TurnDone(Her);}
+            else herPlayed=true;
+            return true;
+        }
+        }
+        return false;
     }
 
     void Table::PlayForYou()

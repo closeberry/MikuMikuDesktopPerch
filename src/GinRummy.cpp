@@ -117,7 +117,7 @@ namespace MikuMikuDesktopPerch::GinRummy
         return out;
     }
 
-    void Table::NewGame(std::uint32_t seed,double howCarefully)
+    void Table::NewGame(std::uint32_t seed,double howCarefully,bool swapped)
     {
         rng.seed(seed);
         think.seed(seed^0x5bd1e995u);
@@ -125,6 +125,7 @@ namespace MikuMikuDesktopPerch::GinRummy
         scores={};
         handNumber=0;
         dealer=(rng()&1)?You:Her;   // NextHand passes the deal, so this is drawn
+        if(swapped)dealer=Other(dealer);
         moves=0;
         stacked.clear();
         hands[0].clear();hands[1].clear();
@@ -160,6 +161,9 @@ namespace MikuMikuDesktopPerch::GinRummy
 
     void Table::Deal()
     {
+        // From the deck in order: how the cards came back must not matter (the seats are swapped
+        // on the other side of a game over the visit link).
+        std::sort(stock.begin(),stock.end());
         std::shuffle(stock.begin(),stock.end(),rng);
         for(size_t i=0;i<stacked.size();++i)
         {
@@ -237,6 +241,20 @@ namespace MikuMikuDesktopPerch::GinRummy
         if(offer==0)mustStock=true;
         phase=toAct==You?Phase::YourDraw:Phase::HerDraw;
         ++moves;
+    }
+
+    bool Table::PlayHers(int what,int card)
+    {
+        if((phase!=Phase::HerDraw&&phase!=Phase::HerDiscard)||toAct!=Her)return false;
+        switch(what)
+        {
+        case 1:if(phase!=Phase::HerDraw||!CanDrawStock())return false;DrawStock();return true;
+        case 2:if(phase!=Phase::HerDraw||!CanTakeDiscard())return false;TakeDiscard();return true;
+        case 3:if(phase!=Phase::HerDraw||offer==0)return false;Pass();return true;
+        case 4:if(!CanDiscard(card))return false;Discard(card,false);return true;
+        case 5:if(!CanKnockWith(card))return false;Discard(card,true);return true;
+        }
+        return false;
     }
 
     void Table::Discard(int card,bool knock)

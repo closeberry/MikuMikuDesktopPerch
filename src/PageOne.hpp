@@ -52,7 +52,9 @@ namespace MikuMikuDesktopPerch::PageOne
     {
     public:
         // care: how carefully she plays (1: her best; less: now and then a looser choice).
-        void NewGame(std::uint32_t seed,double care=1);
+        // swapped: the two seats the other way round (a game over the visit link, the other side
+        // dealing from the same seed: its "you" is her here).
+        void NewGame(std::uint32_t seed,double care=1,bool swapped=false);
         void NextHand();
 
         Phase Now() const {return phase;}
@@ -90,6 +92,10 @@ namespace MikuMikuDesktopPerch::PageOne
         // one" (only on who's own turn, before they play or draw); the other draws CaughtDraw.
         bool CanCatch(int who) const;
         void Catch(int who);
+        // HerTurn, HerDrawn: what she does, chosen by someone else (a game over the visit link):
+        // what 1 play card (suit named for a wild, call: "page one"), 2 draw, 3 keep, 4 catch you.
+        // False when it may not be done now.
+        bool PlayHers(int what,int card,int suit,bool call);
 
         // Dealing, HerTurn, HerDrawn: one step (the deal, or her choice carried out).
         void Step();

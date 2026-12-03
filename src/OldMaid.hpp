@@ -25,7 +25,9 @@ namespace MikuMikuDesktopPerch::OldMaid
     {
     public:
         // Deals and throws out the pairs; first draws first.
-        void NewGame(std::uint32_t seed,Side first);
+        // swapped: the two seats the other way round (a game over the visit link, the other side
+        // dealing from the same seed: its "you" is her here).
+        void NewGame(std::uint32_t seed,Side first,bool swapped=false);
         // As NewGame, the cards dealt in this order (yours first, then in turn; diagnostics).
         void Deal(const std::vector<int>& order,Side first);
 
@@ -47,6 +49,9 @@ namespace MikuMikuDesktopPerch::OldMaid
 
         // The one whose turn it is takes the card at index from the other's hand.
         void Draw(int index);
+        // HerDraw: she takes card from your hand, chosen by someone else (a game over the visit
+        // link, where the hands are in other orders). False when you do not hold it.
+        bool PlayHers(int card);
         // Her pick from your hand (she cannot see it: any card).
         int HerPick();
         // Her hand shuffled (she does after it changes).

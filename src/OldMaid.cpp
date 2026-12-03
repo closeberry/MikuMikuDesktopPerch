@@ -5,13 +5,15 @@
 
 namespace MikuMikuDesktopPerch::OldMaid
 {
-    void Table::NewGame(std::uint32_t seed,Side first)
+    void Table::NewGame(std::uint32_t seed,Side first,bool swapped)
     {
         rng.seed(seed);
         std::vector<int> order(Cards);
         std::iota(order.begin(),order.end(),0);
         order.back()=Joker;
         std::shuffle(order.begin(),order.end(),rng);
+        // Swapped: the other seat's cards first (Deal gives the first to you).
+        if(swapped)order.insert(order.begin(),-1);
         Deal(order,first);
     }
 
@@ -20,7 +22,7 @@ namespace MikuMikuDesktopPerch::OldMaid
         hands[You].clear();
         hands[Her].clear();
         discards.clear();
-        for(size_t i=0;i<order.size();++i)hands[i%2==0?You:Her].push_back(order[i]);
+        for(size_t i=0;i<order.size();++i)if(order[i]>=0)hands[i%2==0?You:Her].push_back(order[i]);
         ThrowPairs(You);
         ThrowPairs(Her);
         SortYours();
@@ -104,6 +106,15 @@ namespace MikuMikuDesktopPerch::OldMaid
         ++draws;
         phase=me==You?Phase::HerDraw:Phase::YourDraw;
         CheckEnd();
+    }
+
+    bool Table::PlayHers(int card)
+    {
+        if(phase!=Phase::HerDraw)return false;
+        const auto at=std::find(hands[You].begin(),hands[You].end(),card);
+        if(at==hands[You].end())return false;
+        Draw(static_cast<int>(at-hands[You].begin()));
+        return true;
     }
 
     int Table::HerPick()
