@@ -439,6 +439,12 @@ namespace
         bool gameOpen=false;                   // our board for a game with them is open
         bool logging=false;                    // --visit ... log: measure and record each picture (costs time)
         int refused=0;                         // her pictures passed over (too large, too far off)
+        // Going visiting: who waits in the home is looked for, then chosen from a list.
+        Visit::Finder finder;
+        bool finding=false;
+        int findAuto=0;                        // --visit find <port>: join the first found (tests); the port
+        std::vector<Visit::Host> found;        // the last list (also for the report)
+        std::wstring findCode;                 // --visit find ... code X
         // Ours as measured each frame drawn: a picture comes back from the GPU a frame or two
         // late, and goes out with its own frame's marks (the window moves and resizes meanwhile).
         struct Marks {std::uint64_t frame=0;float feetX=0,feetY=0,headX=0,headY=0,pixelsPerMetre=1,x=0,floorHalf=0;};
@@ -1873,7 +1879,8 @@ namespace
             if(status==Visit::Status::Off||status==Visit::Status::Closed)
             {
                 AppendMenuW(visiting,MF_STRING,IdVisitListen,Fmt(T(L"来てもらう（ポート {0} で待つ）",L"Have someone over (wait on port {0})"),{std::to_wstring(Visit::Link::DefaultPort)}).c_str());
-                AppendMenuW(visiting,MF_STRING,IdVisitJoin,T(L"遊びに行く...",L"Go visiting..."));
+                AppendMenuW(visiting,MF_STRING|(visit.finding?MF_GRAYED:0),IdVisitJoin,
+                            visit.finding?T(L"家の中を探しています...",L"Looking around the home..."):T(L"遊びに行く（家の中から選ぶ）...",L"Go visiting (choose in the home)..."));
             }
             else
             {
@@ -6255,6 +6262,84 @@ namespace
         return true;
     }
 
+    // A line typed in the one-line box under ours (the same box as talking).
+    void AskUnderHer(const std::wstring& notice,std::function<void(const std::wstring&)> done)
+    {
+        Mascot& me=*app.mascots.front();
+        const RECT r=FrameRect(me);
+        const POINT ground=GroundPointOnScreen(me);
+        me.bubble.ShowNotice(notice);
+        me.chatInput.Open(me.hwnd,{(r.left+r.right)/2,ground.y-static_cast<LONG>(ModelHeightPixels(me)*0.12)},std::move(done));
+    }
+
+    // When the one waiting is not found (another network part, a firewall that drops the ask):
+    // the address and the code typed.
+    void AskVisitAddress()
+    {
+        AskUnderHer(T(L"相手のアドレスと合言葉を入れてください（例: 192.168.1.10 ABCD-EFGH）。家の中のアドレスにだけ行けます。",
+                      L"Enter the other side's address and pairing code (e.g. 192.168.1.10 ABCD-EFGH). Only addresses in this home can be visited."),
+                    [](const std::wstring& typed){
+                        // The address, then the code (anything after the first space).
+                        const size_t space=typed.find_first_of(L" \t\x3000");
+                        if(!typed.empty())StartVisit(false,typed.substr(0,space),space==std::wstring::npos?std::wstring():typed.substr(space+1));
+                    });
+    }
+
+    void AskVisitCode(const Visit::Host& host)
+    {
+        const std::wstring address=host.address;
+        AskUnderHer(Fmt(T(L"{0}（{1}）の画面に出ている合言葉を入れてください。",L"Enter the pairing code shown on {0}'s screen ({1})."),{host.character,host.computer}),
+                    [address](const std::wstring& code){if(!code.empty())StartVisit(false,address,code);});
+    }
+
+    void StartFinding()
+    {
+        if(app.mascots.empty()||visit.finding)return;
+        if(visit.link&&visit.link->State()!=Visit::Status::Off&&visit.link->State()!=Visit::Status::Closed)return;
+        visit.finding=true;
+        visit.finder.Start(visit.findAuto>0?static_cast<unsigned short>(visit.findAuto):Visit::Link::DefaultPort);
+        app.mascots.front()->bubble.ShowNotice(T(L"家の中で待っている人を探しています...",L"Looking for someone waiting in the home..."));
+        Trace(L"%.1f visit: looking around the home",app.clock);
+    }
+
+    // The search over: the list to choose from, by ours.
+    void UpdateFinding()
+    {
+        if(!visit.finding||visit.finder.Searching()||app.mascots.empty())return;
+        visit.finding=false;
+        visit.found=visit.finder.Hosts();
+        Trace(L"%.1f visit: %d found waiting",app.clock,static_cast<int>(visit.found.size()));
+        Mascot& me=*app.mascots.front();
+        if(visit.findAuto>0)
+        {
+            // Tests: the first found, with the code given.
+            if(!visit.found.empty())StartVisit(false,visit.found.front().address,visit.findCode);
+            return;
+        }
+        enum {Again=1000,ByAddress=1001};
+        HMENU list=CreatePopupMenu();
+        if(visit.found.empty())
+            AppendMenuW(list,MF_STRING|MF_GRAYED,0,T(L"待っている人は見つかりませんでした",L"No one waiting was found"));
+        for(size_t i=0;i<visit.found.size();++i)
+        {
+            const Visit::Host& h=visit.found[i];
+            AppendMenuW(list,MF_STRING,1+i,Fmt(L"{0}（{1}、{2}）",{h.character.empty()?T(L"名前なし",L"no name"):h.character,h.computer,h.address}).c_str());
+        }
+        AppendMenuW(list,MF_SEPARATOR,0,nullptr);
+        AppendMenuW(list,MF_STRING,Again,T(L"もう一度探す",L"Look again"));
+        AppendMenuW(list,MF_STRING,ByAddress,T(L"アドレスを入れて行く...",L"Enter an address..."));
+        const RECT r=FrameRect(me);
+        const POINT ground=GroundPointOnScreen(me);
+        SetForegroundWindow(me.hwnd);
+        const int chosen=TrackPopupMenu(list,TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_CENTERALIGN|TPM_BOTTOMALIGN,(r.left+r.right)/2,
+                                        ground.y-static_cast<LONG>(ModelHeightPixels(me)*0.5),0,me.hwnd,nullptr);
+        DestroyMenu(list);
+        me.bubble.Hide();
+        if(chosen==Again)StartFinding();
+        else if(chosen==ByAddress)AskVisitAddress();
+        else if(chosen>=1&&chosen<=static_cast<int>(visit.found.size()))AskVisitCode(visit.found[chosen-1]);
+    }
+
     // Each frame: our picture out (at SendRate), hers in and shown on our floor line, her
     // lines in her bubble, ours turned toward her when she is near or after a line.
     void UpdateVisit(double dt)
@@ -6662,19 +6747,8 @@ namespace
             StartVisit(true,std::to_wstring(Visit::Link::DefaultPort),{});
             break;
         case IdVisitJoin:
-        {
-            // The address in the same one-line box as talking.
-            Mascot& me=*app.mascots.front();
-            const RECT r=FrameRect(me);
-            const POINT ground=GroundPointOnScreen(me);
-            me.bubble.ShowNotice(T(L"相手のアドレスと合言葉を入れてください（例: 192.168.1.10 ABCD-EFGH）。",L"Enter the other side's address and pairing code (e.g. 192.168.1.10 ABCD-EFGH)."));
-            me.chatInput.Open(me.hwnd,{(r.left+r.right)/2,ground.y-static_cast<LONG>(ModelHeightPixels(me)*0.12)},[](const std::wstring& address){
-                // The address, then the code (anything after the first space).
-                const size_t space=address.find_first_of(L" \t\x3000");
-                if(!address.empty())StartVisit(false,address.substr(0,space),space==std::wstring::npos?std::wstring():address.substr(space+1));
-            });
+            StartFinding();
             break;
-        }
         case IdVisitLeave:
             EndVisit();
             break;
@@ -8109,6 +8183,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
                 visit.menu=true;
                 if(i+2<argc&&std::wstring(argv[i+1])==L"listen"){visitListen=argv[i+2];i+=2;}
                 else if(i+2<argc&&std::wstring(argv[i+1])==L"join"){visitJoin=argv[i+2];i+=2;}
+                else if(i+2<argc&&std::wstring(argv[i+1])==L"find"){visit.findAuto=_wtoi(argv[i+2]);i+=2;}
                 if(i+2<argc&&std::wstring(argv[i+1])==L"code"){visitCode=argv[i+2];i+=2;}
                 if(i+2<argc&&std::wstring(argv[i+1])==L"say"){visitSay=argv[i+2];i+=2;}
                 // Two on one computer: the other's copy is shown this far over, clear of her own window.
@@ -8970,6 +9045,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
     ApplyApi();
     if(!visitListen.empty())StartVisit(true,visitListen,visitCode);
     else if(!visitJoin.empty())StartVisit(false,visitJoin,visitCode);
+    else if(visit.findAuto>0){visit.findCode=visitCode;StartFinding();}
     double visitConnectedAt=-1;   // --visit ... say: when the line is due
 
     // Diagnostics act on the first character.
@@ -9327,6 +9403,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
             m.renderer.Render(m.model,app.settings.edgeScale);
         }
         UpdateVisit(dt);
+        UpdateFinding();
         if(!visitSay.empty()&&VisitTalking(first))
         {
             if(visitConnectedAt<0)visitConnectedAt=app.clock;
@@ -9685,6 +9762,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
                 if(snapshotBlockTower)fwprintf(info,L"%s",DescribeBlockTower().c_str());
                 if(snapshotOldMaid)fwprintf(info,L"%s",DescribeOldMaid().c_str());
                 fwprintf(info,L"%s",m.model.DescribeWindowMotions().c_str());
+                for(const Visit::Host& h:visit.found)
+                    fwprintf(info,L"visit found: %s (%s) at %s\n",h.character.c_str(),h.computer.c_str(),h.address.c_str());
                 if(visit.link)
                 {
                     const auto c=visit.link->Totals();

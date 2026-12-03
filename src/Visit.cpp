@@ -3,6 +3,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <iphlpapi.h>
 #include "Visit.hpp"
 #include "VisitCrypto.hpp"
 #include "VisitVideo.hpp"
@@ -13,6 +14,7 @@
 #include <cmath>
 #include <cstring>
 #pragma comment(lib,"ws2_32.lib")
+#pragma comment(lib,"iphlpapi.lib")
 
 namespace MikuMikuDesktopPerch::Visit
 {
@@ -199,6 +201,185 @@ namespace MikuMikuDesktopPerch::Visit
             else if(!a.empty()&&std::all_of(a.begin(),a.end(),iswdigit))port=a;
             else host=a;
         }
+
+        // Finding who waits in the home (Finder, Link::Run): an ask is the magic, '?' and
+        // eight random bytes; an answer the magic, '!', the same eight bytes, the TCP port
+        // (u16), then the character's and the computer's names (u8 count, UTF-16 each).
+        constexpr char FindMagic[6]={'M','M','D','P','F','1'};
+        constexpr size_t FindAskSize=6+1+8,FindNameMost=32;
+
+        void PutName(std::vector<std::uint8_t>& out,const std::wstring& name)
+        {
+            const size_t n=std::min(name.size(),FindNameMost);
+            out.push_back(static_cast<std::uint8_t>(n));
+            for(size_t i=0;i<n;++i){out.push_back(static_cast<std::uint8_t>(name[i]&0xFF));out.push_back(static_cast<std::uint8_t>(name[i]>>8));}
+        }
+        bool GetName(const std::uint8_t*& p,const std::uint8_t* end,std::wstring& name)
+        {
+            if(p>=end)return false;
+            const size_t n=*p++;
+            if(n>FindNameMost||static_cast<size_t>(end-p)<n*2)return false;
+            name.clear();
+            for(size_t i=0;i<n;++i)
+            {
+                const wchar_t c=static_cast<wchar_t>(p[2*i]|(p[2*i+1]<<8));
+                name+=c<0x20||c==0x7F||(c>=0x202A&&c<=0x202E)||(c>=0x2066&&c<=0x2069)?L'?':c;   // no controls or direction marks
+            }
+            p+=n*2;
+            return true;
+        }
+
+        std::wstring ComputerName()
+        {
+            wchar_t name[MAX_COMPUTERNAME_LENGTH+1]{};
+            DWORD size=MAX_COMPUTERNAME_LENGTH+1;
+            return GetComputerNameW(name,&size)?std::wstring(name,size):std::wstring();
+        }
+
+        // Every IPv4 network's broadcast address on this computer (up networks only).
+        std::vector<in_addr> Broadcasts()
+        {
+            std::vector<in_addr> found;
+            ULONG size=16<<10;
+            std::vector<std::uint8_t> buffer;
+            ULONG result=ERROR_BUFFER_OVERFLOW;
+            for(int tries=0;tries<3&&result==ERROR_BUFFER_OVERFLOW;++tries)
+            {
+                buffer.resize(size);
+                result=GetAdaptersAddresses(AF_INET,GAA_FLAG_SKIP_ANYCAST|GAA_FLAG_SKIP_MULTICAST|GAA_FLAG_SKIP_DNS_SERVER,nullptr,
+                                            reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data()),&size);
+            }
+            if(result!=NO_ERROR)return found;
+            for(auto* a=reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());a;a=a->Next)
+            {
+                if(a->OperStatus!=IfOperStatusUp||a->IfType==IF_TYPE_SOFTWARE_LOOPBACK)continue;
+                for(auto* u=a->FirstUnicastAddress;u;u=u->Next)
+                {
+                    if(u->Address.lpSockaddr->sa_family!=AF_INET||!AtHome(u->Address.lpSockaddr))continue;
+                    const ULONG prefix=u->OnLinkPrefixLength;
+                    if(prefix==0||prefix>30)continue;
+                    in_addr b=reinterpret_cast<sockaddr_in*>(u->Address.lpSockaddr)->sin_addr;
+                    b.s_addr|=htonl(0xFFFFFFFFu>>prefix);
+                    found.push_back(b);
+                }
+            }
+            return found;
+        }
+
+        std::wstring AddressText(const sockaddr_in& a)
+        {
+            wchar_t text[64]{};
+            InetNtopW(AF_INET,&a.sin_addr,text,64);
+            return text;
+        }
+    }
+
+    bool AtHome(const void* any)
+    {
+        const auto* a=static_cast<const sockaddr*>(any);
+        auto v4=[](std::uint32_t h){
+            return (h>>24)==10||(h>>24)==127||(h>>20)==(172u<<4|1)||(h>>16)==(192u<<8|168)||(h>>16)==(169u<<8|254);};
+        if(a->sa_family==AF_INET)return v4(ntohl(reinterpret_cast<const sockaddr_in*>(a)->sin_addr.s_addr));
+        if(a->sa_family==AF_INET6)
+        {
+            const std::uint8_t* b=reinterpret_cast<const sockaddr_in6*>(a)->sin6_addr.s6_addr;
+            static const std::uint8_t loop[16]={0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1};
+            if(std::memcmp(b,loop,16)==0)return true;
+            if(b[0]==0xFE&&(b[1]&0xC0)==0x80)return true;   // link-local
+            if((b[0]&0xFE)==0xFC)return true;                // unique local
+            static const std::uint8_t mapped[12]={0,0,0,0,0,0,0,0,0,0,0xFF,0xFF};
+            if(std::memcmp(b,mapped,12)==0)return v4(static_cast<std::uint32_t>(b[12])<<24|b[13]<<16|b[14]<<8|b[15]);
+        }
+        return false;
+    }
+
+    Finder::~Finder()
+    {
+        stop=true;
+        if(thread.joinable())thread.join();
+    }
+
+    std::vector<Host> Finder::Hosts() const {std::lock_guard guard(lock);return hosts;}
+
+    void Finder::Start(unsigned short port,double seconds)
+    {
+        stop=true;
+        if(thread.joinable())thread.join();
+        stop=false;
+        {std::lock_guard guard(lock);hosts.clear();}
+        std::wstring error;
+        if(!StartNetworking(error))return;
+        searching=true;
+        thread=std::thread([this,port,seconds]{
+            const SOCKET s=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
+            if(s==INVALID_SOCKET){searching=false;return;}
+            BOOL on=TRUE;
+            setsockopt(s,SOL_SOCKET,SO_BROADCAST,reinterpret_cast<const char*>(&on),sizeof(on));
+            sockaddr_in any{};
+            any.sin_family=AF_INET;
+            bind(s,reinterpret_cast<sockaddr*>(&any),sizeof(any));
+            std::uint8_t ask[FindAskSize]{};
+            std::memcpy(ask,FindMagic,6);
+            ask[6]='?';
+            Crypto::Random(ask+7,8);
+            std::vector<in_addr> targets=Broadcasts();
+            in_addr all{},self{};
+            all.s_addr=htonl(INADDR_BROADCAST);
+            self.s_addr=htonl(INADDR_LOOPBACK);
+            targets.push_back(all);
+            targets.push_back(self);
+            const auto started=std::chrono::steady_clock::now();
+            int asked=0;
+            while(!stop)
+            {
+                const double now=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
+                if(now>=seconds)break;
+                // Three asks (0, 0.3, 0.6 s): a broadcast is sometimes lost on Wi-Fi.
+                if(asked<3&&now>=asked*0.3)
+                {
+                    for(const in_addr& t:targets)
+                    {
+                        sockaddr_in to{};
+                        to.sin_family=AF_INET;
+                        to.sin_port=htons(port);
+                        to.sin_addr=t;
+                        sendto(s,reinterpret_cast<const char*>(ask),sizeof(ask),0,reinterpret_cast<sockaddr*>(&to),sizeof(to));
+                    }
+                    ++asked;
+                }
+                fd_set r;
+                FD_ZERO(&r);FD_SET(s,&r);
+                timeval wait{0,50000};
+                if(select(0,&r,nullptr,nullptr,&wait)<=0)continue;
+                std::uint8_t got[512];
+                sockaddr_in from{};
+                int fromSize=sizeof(from);
+                const int n=recvfrom(s,reinterpret_cast<char*>(got),sizeof(got),0,reinterpret_cast<sockaddr*>(&from),&fromSize);
+                if(n<static_cast<int>(FindAskSize)+2||!AtHome(&from))continue;
+                if(std::memcmp(got,FindMagic,6)!=0||got[6]!='!'||std::memcmp(got+7,ask+7,8)!=0)continue;
+                const std::uint8_t* p=got+FindAskSize;
+                const std::uint8_t* end=got+n;
+                const unsigned short tcp=static_cast<unsigned short>(p[0]|p[1]<<8);
+                p+=2;
+                Host h;
+                if(tcp==0||!GetName(p,end,h.character)||!GetName(p,end,h.computer))continue;
+                sockaddr_in at=from;
+                h.address=AddressText(at)+L":"+std::to_wstring(tcp);
+                std::lock_guard guard(lock);
+                bool known=false;
+                for(const Host& k:hosts)known|=k.address==h.address;
+                // The same computer answering on its own address and on 127.0.0.1 is one host:
+                // keep the network address (the other side can be reached there too).
+                for(Host& k:hosts)if(!known&&k.computer==h.computer&&k.character==h.character&&k.address.substr(k.address.rfind(L':'))==h.address.substr(h.address.rfind(L':')))
+                {
+                    known=true;
+                    if(k.address.rfind(L"127.",0)==0)k.address=h.address;
+                }
+                if(!known&&hosts.size()<16)hosts.push_back(h);
+            }
+            closesocket(s);
+            searching=false;
+        });
     }
 
     void Shrink(Picture& p,int maxHeight)
@@ -418,8 +599,11 @@ namespace MikuMikuDesktopPerch::Visit
                 return;
             }
             SOCKET s=INVALID_SOCKET;
+            bool home=false;
             for(ADDRINFOW* a=found;a&&!stop&&s==INVALID_SOCKET;a=a->ai_next)
             {
+                if(!AtHome(a->ai_addr))continue;   // only within the home
+                home=true;
                 SOCKET t=socket(a->ai_family,a->ai_socktype,a->ai_protocol);
                 if(t==INVALID_SOCKET)continue;
                 u_long nonBlocking=1;
@@ -440,6 +624,11 @@ namespace MikuMikuDesktopPerch::Visit
                 if(s==INVALID_SOCKET)closesocket(t);
             }
             FreeAddrInfoW(found);
+            if(!home&&!stop)
+            {
+                Fail(Fmt(T(L"{0} は家の中のアドレスではありません。訪問は同じネットワークの中だけでできます。",L"{0} is not an address in this home: visiting works only within the same network."),{Where()}));
+                return;
+            }
             if(s==INVALID_SOCKET)
             {
                 if(!stop)Fail(Fmt(T(L"{0} につながりませんでした。",L"Could not connect to {0}."),{Where()}));
@@ -650,6 +839,34 @@ namespace MikuMikuDesktopPerch::Visit
     void Link::Run(std::uintptr_t listenerHandle,std::uintptr_t joinedHandle)
     {
         SOCKET listener=static_cast<SOCKET>(listenerHandle),s=static_cast<SOCKET>(joinedHandle);
+        // Waiting, asks to find us (Finder) are answered on UDP at the same address and port.
+        SOCKET beacon=INVALID_SOCKET;
+        unsigned short tcpPort=0;
+        std::vector<std::uint8_t> answer;
+        if(listener!=INVALID_SOCKET)
+        {
+            sockaddr_in at{};
+            int atSize=sizeof(at);
+            getsockname(listener,reinterpret_cast<sockaddr*>(&at),&atSize);
+            tcpPort=ntohs(at.sin_port);
+            beacon=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
+            if(beacon!=INVALID_SOCKET&&bind(beacon,reinterpret_cast<sockaddr*>(&at),sizeof(at))!=0)
+            {
+                Log(L"visit: cannot answer finders on UDP %d (%d)",tcpPort,WSAGetLastError());
+                closesocket(beacon);
+                beacon=INVALID_SOCKET;
+            }
+            std::wstring name;
+            {std::lock_guard guard(lock);name=ownName;}
+            answer.assign(FindMagic,FindMagic+6);
+            answer.push_back('!');
+            answer.resize(FindAskSize);   // the ask's eight bytes go here
+            answer.push_back(static_cast<std::uint8_t>(tcpPort&0xFF));
+            answer.push_back(static_cast<std::uint8_t>(tcpPort>>8));
+            PutName(answer,name);
+            PutName(answer,ComputerName());
+        }
+        Rate answers{20,40};
         for(;;)
         {
             if(listener!=INVALID_SOCKET)
@@ -658,8 +875,35 @@ namespace MikuMikuDesktopPerch::Visit
                 {
                     fd_set r;
                     FD_ZERO(&r);FD_SET(listener,&r);
+                    if(beacon!=INVALID_SOCKET)FD_SET(beacon,&r);
                     timeval wait{0,100000};
-                    if(select(0,&r,nullptr,nullptr,&wait)>0)s=accept(listener,nullptr,nullptr);
+                    if(select(0,&r,nullptr,nullptr,&wait)<=0)continue;
+                    if(beacon!=INVALID_SOCKET&&FD_ISSET(beacon,&r))
+                    {
+                        std::uint8_t got[64];
+                        sockaddr_in from{};
+                        int fromSize=sizeof(from);
+                        const int n=recvfrom(beacon,reinterpret_cast<char*>(got),sizeof(got),0,reinterpret_cast<sockaddr*>(&from),&fromSize);
+                        // Only a right-sized ask from home, never to port 0 or our own TCP port.
+                        if(n==static_cast<int>(FindAskSize)&&std::memcmp(got,FindMagic,6)==0&&got[6]=='?'&&AtHome(&from)&&ntohs(from.sin_port)!=0&&answers.Take())
+                        {
+                            std::memcpy(answer.data()+7,got+7,8);
+                            sendto(beacon,reinterpret_cast<const char*>(answer.data()),static_cast<int>(answer.size()),0,reinterpret_cast<sockaddr*>(&from),fromSize);
+                        }
+                    }
+                    if(FD_ISSET(listener,&r))
+                    {
+                        sockaddr_storage from{};
+                        int fromSize=sizeof(from);
+                        s=accept(listener,reinterpret_cast<sockaddr*>(&from),&fromSize);
+                        if(s!=INVALID_SOCKET&&!AtHome(&from))
+                        {
+                            // Not from this home (a port opened on the router): closed unread.
+                            Log(L"visit: a connection from outside the home turned away");
+                            closesocket(s);
+                            s=INVALID_SOCKET;
+                        }
+                    }
                 }
                 if(s==INVALID_SOCKET)break;
                 u_long nonBlocking=1;
@@ -686,6 +930,7 @@ namespace MikuMikuDesktopPerch::Visit
             break;
         }
         if(listener!=INVALID_SOCKET)closesocket(listener);
+        if(beacon!=INVALID_SOCKET)closesocket(beacon);
     }
 
     namespace

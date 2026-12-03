@@ -40,6 +40,36 @@ namespace MikuMikuDesktopPerch::Visit
 
     enum class Status {Off,Listening,Connecting,Connected,Closed};
 
+    // Visiting is for one home: only addresses that never reach the internet are let in or
+    // joined (192.168/16, 10/8, 172.16/12, 169.254/16, this computer; IPv6 link-local and
+    // fc00::/7). A port opened to the internet on the router still lets no one in.
+    bool AtHome(const void* sockaddrAny);
+
+    // One waiting in the home, as found by Finder.
+    struct Host
+    {
+        std::wstring character;   // the character's name
+        std::wstring computer;    // the computer's name
+        std::wstring address;     // ip:port, as Link::Join takes it
+    };
+
+    // Finds who waits in the home: asks on UDP (to every IPv4 network's broadcast address
+    // and this computer) and gathers the answers for a second or so, on a thread of its own.
+    // Those waiting answer only asks from home addresses, and only while waiting.
+    class Finder
+    {
+    public:
+        ~Finder();
+        void Start(unsigned short port,double seconds=1.2);
+        bool Searching() const {return searching.load();}
+        std::vector<Host> Hosts() const;
+    private:
+        std::thread thread;
+        std::atomic<bool> searching{false},stop{false};
+        mutable std::mutex lock;
+        std::vector<Host> hosts;
+    };
+
     // The connection: TCP for now (one side listens, the other joins it), on a thread of its
     // own. Pictures are sent newest first: one not yet on its way is replaced by a newer one,
     // so a slow line drops frames rather than falling behind.
