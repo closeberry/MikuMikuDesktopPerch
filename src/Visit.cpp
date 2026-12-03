@@ -520,16 +520,10 @@ namespace MikuMikuDesktopPerch::Visit
     bool Link::Listen(const std::wstring& spec,const std::wstring& given,const std::wstring& name,std::wstring& error)
     {
         Close();
-        // The pairing code: given (tests), or eight of 32 letters and digits (40 bits; no O/0,
-        // I/1 to mistake). Guessing it takes a connection a try, and five wrong ones end the wait.
+        // No pairing code within the home: the same fixed one on both sides (HomeCode), unless
+        // one is given (tests). Keys are still agreed and everything sealed.
         std::wstring chosen=NormalCode(given);
-        if(chosen.empty())
-        {
-            constexpr char Letters[]="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-            std::uint8_t random[8]{};
-            if(!Crypto::Random(random,sizeof(random))){error=T(L"合言葉を作れませんでした。",L"Could not make a pairing code.");return false;}
-            for(std::uint8_t r:random)chosen+=static_cast<wchar_t>(Letters[r%32]);
-        }
+        if(chosen.empty())chosen=HomeCode;
         if(!StartNetworking(error))return false;
         std::wstring host,port;
         SplitAddress(spec,host,port);
@@ -569,8 +563,8 @@ namespace MikuMikuDesktopPerch::Visit
     bool Link::Join(const std::wstring& address,const std::wstring& given,const std::wstring& name,std::wstring& error)
     {
         Close();
-        const std::wstring chosen=NormalCode(given);
-        if(chosen.empty()){error=T(L"相手の画面に出ている合言葉も入れてください（例: 192.168.1.10 ABCD-EFGH）。",L"Enter the pairing code the other side shows too (e.g. 192.168.1.10 ABCD-EFGH).");return false;}
+        std::wstring chosen=NormalCode(given);
+        if(chosen.empty())chosen=HomeCode;
         if(!StartNetworking(error))return false;
         std::wstring host,port;
         SplitAddress(address,host,port);
@@ -921,7 +915,7 @@ namespace MikuMikuDesktopPerch::Visit
                 Log(L"visit: a connection turned away (%s); waiting on",why.c_str());
                 if(wrongTries>=5)
                 {
-                    Fail(T(L"合言葉の違う接続が続いたので、待つのをやめました。",L"Too many connections with the wrong pairing code: stopped waiting."));
+                    Fail(T(L"訪問ではない接続が続いたので、待つのをやめました。",L"Too many connections that were not visits: stopped waiting."));
                     break;
                 }
                 continue;
@@ -1030,7 +1024,7 @@ namespace MikuMikuDesktopPerch::Visit
         const Crypto::Bytes32 master=Crypto::Hmac(shared,{{Label,sizeof(Label)-1},{secret.data(),secret.size()},{first.data(),first.size()},{second.data(),second.size()}});
         const Crypto::Bytes32 joinerProof=Crypto::Hmac(master,{{"joiner proves the code",22}});
         const Crypto::Bytes32 waiterProof=Crypto::Hmac(master,{{"waiter proves the code",22}});
-        const std::wstring wrongCode=T(L"合言葉が違うか、相手に断られました。",L"The pairing code is wrong, or the other side turned you away.");
+        const std::wstring wrongCode=T(L"相手に断られました（アプリの版が違うかもしれません）。",L"The other side turned you away (its version may differ).");
         if(listening)
         {
             std::vector<std::uint8_t> proof;
@@ -1038,7 +1032,7 @@ namespace MikuMikuDesktopPerch::Visit
             if(!Crypto::Same(proof.data(),joinerProof.data(),32))
             {
                 ++wrongTries;
-                return T(L"合言葉の違う接続でした。",L"A connection with the wrong pairing code.");
+                return T(L"訪問ではない接続でした。",L"A connection that was not a visit.");
             }
             if(!SendAll(s,Framed({waiterProof.begin(),waiterProof.end()}),deadline,stop))return lost;
         }

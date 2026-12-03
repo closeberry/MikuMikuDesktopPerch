@@ -97,6 +97,7 @@ namespace MikuMikuDesktopPerch::Visit
         std::wstring Code() const;        // the pairing code, as shown (XXXX-XXXX)
         // A pairing code as typed: letters and digits only, upper case (empty: not one).
         static std::wstring NormalCode(const std::wstring& typed);
+        static constexpr const wchar_t* HomeCode=L"MMDPHOME";   // the code when none is given
         void Close();
 
         Status State() const {return status.load();}

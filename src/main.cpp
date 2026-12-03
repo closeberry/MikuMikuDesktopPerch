@@ -1886,7 +1886,7 @@ namespace
             else
             {
                 const std::wstring peer=visit.link->PeerName();
-                const std::wstring state=status==Visit::Status::Listening?Fmt(T(L"待っています（{0}、合言葉 {1}）",L"Waiting ({0}, pairing code {1})"),{visit.link->Where(),visit.link->Code()}):
+                const std::wstring state=status==Visit::Status::Listening?Fmt(T(L"待っています（{0}）",L"Waiting ({0})"),{visit.link->Where()}):
                                          status==Visit::Status::Connecting?Fmt(T(L"つないでいます（{0}）",L"Connecting ({0})"),{visit.link->Where()}):
                                          Fmt(T(L"{0} と一緒",L"With {0}"),{peer.empty()?visit.link->Where():peer});
                 AppendMenuW(visiting,MF_STRING|MF_GRAYED,0,state.c_str());
@@ -6036,7 +6036,7 @@ namespace
     }
 
     // listen: where to wait ("50505", "127.0.0.1:50505"); otherwise the address to join.
-    // code: listening, the pairing code to use (empty: a new one); joining, the one they show.
+    // code: the pairing code (empty within the home: Link::HomeCode; tests may give one).
     void StartVisit(bool listen,const std::wstring& address,const std::wstring& code)
     {
         if(app.mascots.empty())return;
@@ -6050,9 +6050,8 @@ namespace
         visit.told=visit.link->State();
         visit.lastAt=-1;
         visit.number=0;
-        // The code is told to the one coming over (by message, by voice); without it no one gets in.
-        if(listen)me.bubble.ShowNotice(Fmt(T(L"{0} で待っています。来る人に合言葉「{1}」を伝えてください。",L"Waiting on {0}. Tell the one coming the pairing code {1}."),
-                                           {visit.link->Where(),visit.link->Code()}));
+        if(listen)me.bubble.ShowNotice(Fmt(T(L"{0} で待っています。家の中のパソコンから「遊びに行く」で来られます。",L"Waiting on {0}. Others in the home can come with \"Go visiting\"."),
+                                           {visit.link->Where()}));
     }
 
     // ---- Games together (only Reversi so far) ----------------------------------------------
@@ -6277,23 +6276,12 @@ namespace
     }
 
     // When the one waiting is not found (another network part, a firewall that drops the ask):
-    // the address and the code typed.
+    // the address typed.
     void AskVisitAddress()
     {
-        AskUnderHer(T(L"相手のアドレスと合言葉を入れてください（例: 192.168.1.10 ABCD-EFGH）。家の中のアドレスにだけ行けます。",
-                      L"Enter the other side's address and pairing code (e.g. 192.168.1.10 ABCD-EFGH). Only addresses in this home can be visited."),
-                    [](const std::wstring& typed){
-                        // The address, then the code (anything after the first space).
-                        const size_t space=typed.find_first_of(L" \t\x3000");
-                        if(!typed.empty())StartVisit(false,typed.substr(0,space),space==std::wstring::npos?std::wstring():typed.substr(space+1));
-                    });
-    }
-
-    void AskVisitCode(const Visit::Host& host)
-    {
-        const std::wstring address=host.address;
-        AskUnderHer(Fmt(T(L"{0}（{1}）の画面に出ている合言葉を入れてください。",L"Enter the pairing code shown on {0}'s screen ({1})."),{host.character,host.computer}),
-                    [address](const std::wstring& code){if(!code.empty())StartVisit(false,address,code);});
+        AskUnderHer(T(L"相手のアドレスを入れてください（例: 192.168.1.10）。家の中のアドレスにだけ行けます。",
+                      L"Enter the other side's address (e.g. 192.168.1.10). Only addresses in this home can be visited."),
+                    [](const std::wstring& typed){if(!typed.empty())StartVisit(false,typed,{});});
     }
 
     void StartFinding()
@@ -6341,7 +6329,7 @@ namespace
         me.bubble.Hide();
         if(chosen==Again)StartFinding();
         else if(chosen==ByAddress)AskVisitAddress();
-        else if(chosen>=1&&chosen<=static_cast<int>(visit.found.size()))AskVisitCode(visit.found[chosen-1]);
+        else if(chosen>=1&&chosen<=static_cast<int>(visit.found.size()))StartVisit(false,visit.found[chosen-1].address,{});
     }
 
     // Each frame: our picture out (at SendRate), hers in and shown on our floor line, her
