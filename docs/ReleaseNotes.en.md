@@ -2,6 +2,17 @@
 
 [日本語](ReleaseNotes.md)
 
+## 1.8.1
+
+### New
+
+- **Speak with Irodori-TTS**: choose "Irodori-TTS" in the box below the voice under Talking and voice in the settings, and replies are spoken with [Irodori-TTS-Server](https://github.com/Aratako/Irodori-TTS-Server) (a version for the v5 models) running on this computer (at `http://127.0.0.1:8088`)
+  - "Get list" offers the reference voices in the server's `voices` folder
+  - `none` makes the voice described in "Voice in words". A sample of each described voice is made once and every phrase follows it, so the voice stays the same. With a reference voice the same box describes how it speaks
+  - Each character has its own voice and description; the voices chosen for VOICEVOX and AivisSpeech are kept
+  - The lip-sync follows the sound
+  - It takes about 10 GB of GPU memory as it comes; with half precision and fewer steps in the server's `.env` it runs faster in about 3.5 GB (see the README)
+
 ## 1.8.0
 
 ### New
