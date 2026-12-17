@@ -643,7 +643,8 @@ namespace
         if(!app.settings.voice){m.speech.SetVoice(nullptr);m.voice.reset();return;}
         if(!m.voice)m.voice=std::make_unique<VoiceEngine>(m.hwnd);
         m.speech.SetVoice([&m](const std::wstring& text){
-            return m.voice->Speak({app.settings.voiceDirect,app.settings.voiceEndpoint,app.settings.voiceFolder,app.settings.voiceStyleStrength/100.0},Own(m).voiceSpeaker,text);});
+            return m.voice->Speak({app.settings.voiceDirect,app.settings.voiceEndpoint,app.settings.voiceFolder,app.settings.voiceStyleStrength/100.0,
+                                   Own(m).irodoriVoice,Own(m).irodoriCaption},Own(m).voiceSpeaker,text);});
     }
 
     void ApplyProceduralSettings(Mascot& m)
@@ -2171,6 +2172,8 @@ namespace
         }
         Own(m).voiceSpeaker=choice.mascot.voiceSpeaker;
         Own(m).voiceName=choice.mascot.voiceName;
+        Own(m).irodoriVoice=choice.mascot.irodoriVoice;
+        Own(m).irodoriCaption=choice.mascot.irodoriCaption;
         if(choice.character.name!=m.character.name||choice.character.persona!=m.character.persona)
         {
             // A new character starts a new conversation.
@@ -8537,14 +8540,19 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int)
         }
         // --voice-test <VOICEVOX folder | engine address> <style id> <out.wav> [style strength]:
         // say a line with VOICEVOX's files directly (no engine) or with the engine at http://...
-        // (AivisSpeech's style strength, 1 by default), writing the sound, and the error or
+        // (AivisSpeech's style strength, 1 by default; for Irodori-TTS, port 8088, the voice's name
+        // in place of the style id and its description in place of the strength), writing the sound, and the error or
         // when each syllable is said (to out.wav.txt).
         if(argc>=5&&std::wstring(argv[1])==L"--voice-test")
         {
             const std::wstring where=argv[2];
             const bool engine=where.starts_with(L"http://")||where.starts_with(L"https://");
             VoiceClip clip;
-            const std::wstring error=MakeVoiceClip({!engine,engine?where:std::wstring(),engine?std::wstring():where,argc>=6?_wtof(argv[5]):1.0},_wtoi(argv[3]),L"こんにちは。今日もいっしょに、がんばろうね。",clip);
+            const bool irodori=engine&&IsIrodori(where);
+            const std::wstring line=L"こんにちは。今日もいっしょに、がんばろうね。";
+            const std::wstring error=MakeVoiceClip({!engine,engine?where:std::wstring(),engine?std::wstring():where,argc>=6&&!irodori?_wtof(argv[5]):1.0,
+                                                    irodori?argv[3]:L"",irodori&&argc>=6?argv[5]:L""},_wtoi(argv[3]),line,clip);
+            if(error.empty())FitSyllables(clip,line);
             if(error.empty()){std::ofstream out(std::filesystem::path(argv[4]),std::ios::binary);out.write(clip.wav.data(),static_cast<std::streamsize>(clip.wav.size()));}
             std::wstring report=error;
             if(error.empty())

@@ -33,6 +33,10 @@ namespace MikuMikuDesktopPerch
         int x=-1;                   // -1: place at the bottom right of the work area
         int voiceSpeaker=3;
         std::wstring voiceName;     // the voice's name as the engine gave it (for the settings window)
+        // With Irodori-TTS: the voice by name ("none": made from the description), and the
+        // description of the voice, or of how a reference voice speaks.
+        std::wstring irodoriVoice=L"none";
+        std::wstring irodoriCaption;
     };
 
     // MikuMikuDesktopPerch.ini next to the executable (UTF-16LE so Japanese paths survive).
@@ -120,7 +124,8 @@ namespace MikuMikuDesktopPerch
         // (empty: the bubbles' own) and their size in percent (BubbleText.hpp).
         std::wstring bubbleFont;
         int bubbleTextSize=100;
-        // Speaking aloud through a VOICEVOX-compatible engine on this computer, in one of its voices.
+        // Speaking aloud through a VOICEVOX-compatible engine or Irodori-TTS-Server on this
+        // computer (told apart by the port), in one of its voices.
         bool voice=false;
         bool voiceDirect=false;     // VOICEVOX's files used directly (voiceFolder), not its engine
         std::wstring voiceFolder;   // where VOICEVOX is installed

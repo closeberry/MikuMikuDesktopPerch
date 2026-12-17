@@ -12,7 +12,8 @@
 namespace MikuMikuDesktopPerch
 {
     // A phrase made into speech by the voice engine: the WAV file and when each syllable
-    // starts in it (seconds; L"、" for a pause), for the mouth.
+    // starts in it (seconds; L"、" for a pause), for the mouth. An engine that does not say how
+    // the text is read (Irodori-TTS) leaves morae empty: see SpreadSyllables.
     struct VoiceClip
     {
         std::string wav;
@@ -20,23 +21,31 @@ namespace MikuMikuDesktopPerch
         std::vector<std::pair<double,std::wstring>> morae;
     };
 
-    // Where speech comes from: a VOICEVOX-compatible engine on this computer (endpoint), or
-    // VOICEVOX's own files used directly (direct, the VOICEVOX folder), without its engine.
+    // Where speech comes from: a VOICEVOX-compatible engine or Irodori-TTS-Server on this
+    // computer (endpoint), or VOICEVOX's own files used directly (direct, the VOICEVOX folder),
+    // without its engine.
     struct VoiceSource
     {
         bool direct=false;
         std::wstring endpoint;
         std::wstring folder;
         double styleStrength=1.0;   // AivisSpeech's style strength (sent as intonationScale; other engines ignore it)
+        std::wstring voice;         // Irodori-TTS's voice, by name (the others' is the style id)
+        std::wstring caption;       // Irodori-TTS: the voice in words (voice "none"), or how a reference voice speaks
     };
 
     // Where the engines listen by default.
     inline constexpr const wchar_t* VoicevoxEndpoint=L"http://127.0.0.1:50021";
     inline constexpr const wchar_t* AivisSpeechEndpoint=L"http://127.0.0.1:10101";
-    // Whether an endpoint is AivisSpeech's (its port).
+    inline constexpr const wchar_t* IrodoriEndpoint=L"http://127.0.0.1:8088";
+    // Whether an endpoint is AivisSpeech's, or Irodori-TTS-Server's (its port).
     bool IsAivisSpeech(const std::wstring& endpoint);
+    bool IsIrodori(const std::wstring& endpoint);
+    // Irodori-TTS's voice made from its description, without a reference sound.
+    inline constexpr const wchar_t* IrodoriNoReference=L"none";
 
-    // The voices offered ("character（style）", style id), waiting a few seconds at most.
+    // The voices offered ("character（style）", style id; from Irodori-TTS the voice's name and its
+    // place in the list), waiting a few seconds at most.
     // Returns an explanation on failure (empty on success).
     std::wstring ListVoices(const VoiceSource& source,std::vector<std::pair<std::wstring,int>>& voices);
 
@@ -48,8 +57,12 @@ namespace MikuMikuDesktopPerch
     // Returns an explanation on failure (empty on success).
     std::wstring MakeVoiceClip(const VoiceSource& source,int speaker,const std::wstring& text,VoiceClip& clip);
 
+    // The syllables of a clip that came without them, spread over the voiced parts of its sound.
+    void SpreadSyllables(VoiceClip& clip,const std::vector<std::wstring>& morae);
+
     // Speech in the background, from a VOICEVOX-compatible engine (VOICEVOX, AivisSpeech, ...)
-    // on this computer (POST /audio_query, then /synthesis) or from VOICEVOX's files directly.
+    // on this computer (POST /audio_query, then /synthesis), from Irodori-TTS-Server (POST
+    // /v1/audio/speech) or from VOICEVOX's files directly.
     // Phrases are made one at a time, in the order asked.
     class VoiceEngine
     {

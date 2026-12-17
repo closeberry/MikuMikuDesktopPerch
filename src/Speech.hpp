@@ -15,6 +15,9 @@ namespace MikuMikuDesktopPerch
     // their vowel sounds in kana (spelling read roughly: enough for the mouth, not a voice).
     std::wstring HiraganaReading(const std::wstring& text);
 
+    // A voiced phrase that came without its syllables gets them from its text.
+    void FitSyllables(VoiceClip& clip,const std::wstring& text);
+
     // A reply spoken aloud: the text is read into syllables (morae) as it streams in, the
     // syllables are placed on a timeline at a talking pace with pauses at punctuation, and
     // MotionTraceEditor's lip-sync turns them into mouth shapes. The bubble shows the text as

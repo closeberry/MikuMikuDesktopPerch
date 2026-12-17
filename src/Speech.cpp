@@ -150,6 +150,11 @@ namespace MikuMikuDesktopPerch
         return out;
     }
 
+    void FitSyllables(VoiceClip& clip,const std::wstring& text)
+    {
+        if(clip.morae.empty())SpreadSyllables(clip,MotionTraceEditor::LipSyncCore::SplitMorae(HiraganaReading(text)));
+    }
+
     // One WAV file at a time on a waveOut device of its own (the system mixes them).
     struct Speech::Player
     {
@@ -275,6 +280,7 @@ namespace MikuMikuDesktopPerch
         if(clip)
         {
             // The syllables where the voice says them.
+            FitSyllables(*clip,chunk);
             const int start=nextFrame;
             for(const auto& [at,mora]:clip->morae)
                 if(IsRestText(mora)||IsSupportedLyricToken(mora))events.push_back({start+static_cast<int>(at*30.0+0.5),mora});

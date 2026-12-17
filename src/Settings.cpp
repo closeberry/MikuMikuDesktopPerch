@@ -91,6 +91,8 @@ namespace MikuMikuDesktopPerch
             c.x=ReadInt(path,L"X",c.x,section);
             c.voiceSpeaker=ReadInt(path,L"VoiceSpeaker",c.voiceSpeaker,section);
             c.voiceName=ReadString(path,L"VoiceName",c.voiceName,section);
+            c.irodoriVoice=ReadString(path,L"IrodoriVoice",c.irodoriVoice,section);
+            c.irodoriCaption=ReadString(path,L"IrodoriCaption",c.irodoriCaption,section);
         }
 
         void SaveCharacter(const std::wstring& path,const wchar_t* section,const CharacterSettings& c)
@@ -108,6 +110,8 @@ namespace MikuMikuDesktopPerch
             WriteString(path,L"X",std::to_wstring(c.x),section);
             WriteString(path,L"VoiceSpeaker",std::to_wstring(c.voiceSpeaker),section);
             WriteString(path,L"VoiceName",c.voiceName,section);
+            WriteString(path,L"IrodoriVoice",c.irodoriVoice,section);
+            WriteString(path,L"IrodoriCaption",c.irodoriCaption,section);
         }
     }
 

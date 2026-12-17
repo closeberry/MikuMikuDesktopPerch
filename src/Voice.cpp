@@ -9,6 +9,8 @@
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 
 #pragma comment(lib,"winhttp.lib")
 
@@ -22,7 +24,7 @@ namespace MikuMikuDesktopPerch
 
         // One request to the engine; false with an explanation when it fails.
         bool Request(const std::wstring& endpoint,const wchar_t* verb,const std::wstring& path,const std::string& body,
-                     DWORD timeout,std::string& reply,std::wstring& error)
+                     DWORD timeout,std::string& reply,std::wstring& error,DWORD* answered=nullptr)
         {
             if(const auto problem=CheckLocalEndpoint(endpoint);!problem.empty()){error=problem;return false;}
             Url url;
@@ -48,8 +50,19 @@ namespace MikuMikuDesktopPerch
                 char buffer[16384];
                 for(DWORD read=0;WinHttpReadData(request,buffer,sizeof(buffer),&read)&&read>0&&reply.size()<MaxBody;)reply.append(buffer,read);
                 ok=status==200;
-                if(!ok)error=Fmt(T(L"音声エンジンがエラーを返しました（{0}）。",L"The voice engine returned an error ({0})."),{std::to_wstring(status)});
+                if(answered)*answered=status;
+                if(!ok)
+                {
+                    error=Fmt(T(L"音声エンジンがエラーを返しました（{0}）。",L"The voice engine returned an error ({0})."),{std::to_wstring(status)});
+                    // Irodori-TTS-Server says why, as OpenAI's API does.
+                    Json j;
+                    if(JsonParser(reply).Parse(j)&&j.type==Json::Type::Object)
+                        if(const Json* e=j.Member("error");e&&e->type==Json::Type::Object)
+                            if(const Json* why=e->Member("message");why&&why->type==Json::Type::String)error+=L"\n"+Wide(why->text).substr(0,300);
+                }
             }
+            else if(request&&GetLastError()==ERROR_WINHTTP_TIMEOUT)
+                error=T(L"音声エンジンの返事に時間がかかりすぎています。声のモデルを読み込んでいる間は、しばらく待ってからもう一度試してください。",L"The voice engine is taking too long to answer. If it is still loading its model, wait a while and try again.");
             else error=T(T(L"音声エンジンに接続できません。VOICEVOX などを起動しているか確かめてください。",L"Cannot connect to the voice engine. Check that VOICEVOX or the like is running."),L"Cannot connect to the voice engine. Check that VOICEVOX or the like is running.");
             if(request)WinHttpCloseHandle(request);
             if(connection)WinHttpCloseHandle(connection);
@@ -256,6 +269,103 @@ namespace MikuMikuDesktopPerch
             if(error.empty()&&(wav.size()<=44||wav.compare(0,4,"RIFF")!=0))error=T(T(L"音声の作成に失敗しました。",L"Could not make the speech."),L"Could not make the speech.");
             return error;
         }
+
+        // One request to Irodori-TTS-Server (an OpenAI-style API); options are its own, as JSON.
+        std::wstring IrodoriRequest(const VoiceSource& source,const std::wstring& voice,const std::wstring& text,const std::string& options,
+                                    std::string& wav,DWORD* answered=nullptr)
+        {
+            const std::string body="{\"model\":\"irodori-tts\",\"input\":"+JsonString(text)+",\"voice\":"+JsonString(voice)+
+                                   ",\"response_format\":\"wav\",\"irodori\":{"+options+"}}";
+            std::wstring error;
+            wav.clear();
+            Request(source.endpoint,L"POST",L"/v1/audio/speech",body,60000,wav,error,answered);
+            if(error.empty()&&(wav.size()<=44||wav.compare(0,4,"RIFF")!=0))error=T(L"音声の作成に失敗しました。",L"Could not make the speech.");
+            return error;
+        }
+
+        // Where the sample of a described voice is kept (the server, on this computer too, reads
+        // it there): %LOCALAPPDATA%\MikuMikuDesktopPerch\irodori, named by the description.
+        std::filesystem::path IrodoriSample(const std::wstring& caption)
+        {
+            wchar_t base[MAX_PATH]{};
+            if(!GetEnvironmentVariableW(L"LOCALAPPDATA",base,MAX_PATH))return {};
+            std::uint64_t hash=14695981039346656037ull;
+            for(const unsigned char c:Utf8(caption))hash=(hash^c)*1099511628211ull;
+            wchar_t name[32]{};
+            swprintf_s(name,L"%016llx.wav",static_cast<unsigned long long>(hash));
+            return std::filesystem::path(base)/L"MikuMikuDesktopPerch"/L"irodori"/name;
+        }
+
+        // The sound in one request. A voice made from a description alone comes out different
+        // phrase by phrase (its pitch by as much as an octave), so it says a sample once, and
+        // that is the reference for every phrase after. With a reference voice of the server's the
+        // description is how it speaks.
+        std::wstring IrodoriSound(const VoiceSource& source,const std::wstring& text,std::string& wav)
+        {
+            const std::wstring voice=source.voice.empty()?std::wstring(IrodoriNoReference):source.voice;
+            if(voice!=IrodoriNoReference)
+                return IrodoriRequest(source,voice,text,source.caption.empty()?std::string():"\"style_caption\":"+JsonString(source.caption),wav);
+            const std::wstring caption=source.caption.empty()?std::wstring(L"明るく親しみやすい、若い女性の声。"):source.caption;
+            const std::string described="\"seed\":1,\"voice_caption\":"+JsonString(caption);
+            const std::filesystem::path sample=IrodoriSample(caption);
+            std::error_code ec;
+            if(!sample.empty()&&!std::filesystem::exists(sample,ec))
+            {
+                std::string said;
+                if(auto error=IrodoriRequest(source,voice,L"こんにちは。今日はとてもいい天気ですね。お散歩に行くのもいいし、おうちでゆっくり本を読むのもいいなあ。あなたは、何をして過ごしますか？",described,said);!error.empty())return error;
+                // Written aside first: another character's voice may be at the same sample.
+                std::filesystem::create_directories(sample.parent_path(),ec);
+                std::filesystem::path aside=sample;
+                aside+=L"."+std::to_wstring(GetCurrentThreadId())+L".tmp";
+                bool written=false;
+                {
+                    std::ofstream out(aside,std::ios::binary);
+                    out.write(said.data(),static_cast<std::streamsize>(said.size()));
+                    out.close();
+                    written=out.good();
+                }
+                if(written)std::filesystem::rename(aside,sample,ec);
+                if(!written||ec)std::filesystem::remove(aside,ec);
+            }
+            if(!sample.empty()&&std::filesystem::exists(sample,ec))
+            {
+                DWORD answered=0;
+                const std::wstring error=IrodoriRequest(source,voice,text,"\"ref_wav\":"+JsonString(sample.wstring()),wav,&answered);
+                if(error.empty()||answered==0)return error;   // said, or no answer at all
+            }
+            // A server that cannot read the sample (one in a container).
+            return IrodoriRequest(source,voice,text,described,wav);
+        }
+
+        std::wstring IrodoriVoices(const VoiceSource& source,std::vector<std::pair<std::wstring,int>>& voices)
+        {
+            std::string body;
+            std::wstring error;
+            if(!Request(source.endpoint,L"GET",L"/v1/audio/voices",{},5000,body,error))return error;
+            Json j;
+            const Json* data=JsonParser(body).Parse(j)&&j.type==Json::Type::Object?j.Member("data"):nullptr;
+            if(!data||data->type!=Json::Type::Array)return T(L"音声エンジンの返事を読めませんでした。",L"Could not read the voice engine's reply.");
+            for(const auto& voice:data->items)
+                if(const Json* id=voice.Member("id");id&&id->type==Json::Type::String)voices.push_back({Wide(id->text),static_cast<int>(voices.size())});
+            if(voices.empty())return T(L"音声エンジンに声がありません。",L"The voice engine has no voices.");
+            return {};
+        }
+    }
+
+    bool IsIrodori(const std::wstring& endpoint)
+    {
+        Url url;
+        return Crack(endpoint,url)&&url.port==8088;
+    }
+
+    void SpreadSyllables(VoiceClip& clip,const std::vector<std::wstring>& morae)
+    {
+        double seconds=clip.seconds;
+        const auto spans=VoicedSpans(clip.wav,seconds);
+        clip.seconds=seconds;
+        clip.morae.clear();
+        for(const auto& mora:morae)clip.morae.push_back({0.0,mora});
+        Spread(clip,spans);
     }
 
     bool IsAivisSpeech(const std::wstring& endpoint)
@@ -267,6 +377,7 @@ namespace MikuMikuDesktopPerch
     std::wstring ListVoices(const VoiceSource& source,std::vector<std::pair<std::wstring,int>>& voices)
     {
         if(source.direct)return VoicevoxCore::Voices(source.folder,voices);
+        if(IsIrodori(source.endpoint))return IrodoriVoices(source,voices);
         std::string body;
         std::wstring error;
         if(!Request(source.endpoint,L"GET",L"/speakers",{},5000,body,error))return error;
@@ -292,6 +403,7 @@ namespace MikuMikuDesktopPerch
 
     std::wstring SynthesizeVoice(const VoiceSource& source,int speaker,const std::wstring& text,std::string& wav)
     {
+        if(!source.direct&&IsIrodori(source.endpoint))return IrodoriSound(source,text,wav);
         std::string query;
         if(auto error=Query(source,text,speaker,query);!error.empty())return error;
         return Sound(source,query,speaker,wav);
@@ -299,6 +411,13 @@ namespace MikuMikuDesktopPerch
 
     std::wstring MakeVoiceClip(const VoiceSource& source,int speaker,const std::wstring& text,VoiceClip& clip)
     {
+        if(!source.direct&&IsIrodori(source.endpoint))
+        {
+            // Its sound alone: the syllables are read from the text where the phrase is placed.
+            if(auto error=IrodoriSound(source,text,clip.wav);!error.empty())return error;
+            VoicedSpans(clip.wav,clip.seconds);
+            return clip.seconds>0?std::wstring():std::wstring(T(L"音声の作成に失敗しました。",L"Could not make the speech."));
+        }
         std::string query,wav;
         if(auto error=Query(source,text,speaker,query);!error.empty())return error;
         Json parsed;

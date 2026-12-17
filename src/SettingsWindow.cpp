@@ -35,7 +35,7 @@ namespace MikuMikuDesktopPerch
             IdScale,IdEdge,IdTopmost,IdStartup,
             IdFps,IdMotionBlur,IdMsaa,IdTexture,IdPhysicsFps,IdPhysicsIterations,IdPhysicsFilter,IdToonDir,IdToonBrowse,IdGpu,
             IdChatEndpoint,IdChatModel,IdChatList,IdPersona,IdPersonaName,IdUserName,
-            IdPersonaText,IdPersonaReset,IdPersonaCount,IdChatMemory,IdMemory,IdSelfShadow,IdChatInitiative,IdVoice,IdVoiceList,IdVoiceFetch,IdVoiceSample,IdVoiceMode,IdVoiceFolder,IdVoiceBrowse,IdVoiceStrength,IdSunAzimuth,IdSunElevation,
+            IdPersonaText,IdPersonaReset,IdPersonaCount,IdChatMemory,IdMemory,IdSelfShadow,IdChatInitiative,IdVoice,IdVoiceList,IdVoiceFetch,IdVoiceSample,IdVoiceMode,IdVoiceFolder,IdVoiceBrowse,IdVoiceStrength,IdVoiceStrengthLabel,IdVoiceCaption,IdSunAzimuth,IdSunElevation,
             IdMemoryList,IdMemoryNew,IdMemoryAdd,IdMemoryDelete,IdMemoryClear,IdMemoryCount,
             IdChatterMinutes,IdBanterMinutes,IdUpdateCheck,IdLanguage,IdMorningSummary,IdRestMinutes,IdFocusMinutes,IdFocusBreakMinutes,IdCalendarAddress,IdCalendarLead,IdUpdateNow,IdGestures,IdGestureList,IdGestureAll,IdGestureNone,IdGestureOwn,IdApi,IdApiPort,IdBond,IdAlbumHotkey,IdShutterSound,IdOpenAlbum,IdAlbumFolder,IdAlbumBrowse,IdDungeonLight,IdBubbleFont,IdBubbleSize,IdTabs,IdStayPut,
             IdPersonaImport,IdPersonaExport,IdMemoryExport,IdMemoryBulk,IdBulkText,IdBulkFile,IdBulkAdd
@@ -43,7 +43,7 @@ namespace MikuMikuDesktopPerch
         // The longest persona (characters, a line break counting as one).
         constexpr size_t MaxPersona=4000;
         // Where the voice comes from (the voice source choices' values).
-        enum VoiceMode:int{VoiceVoicevox=0,VoiceFiles=1,VoiceAivisSpeech=2};
+        enum VoiceMode:int{VoiceVoicevox=0,VoiceFiles=1,VoiceAivisSpeech=2,VoiceIrodori=3};
         constexpr wchar_t PersonaClass[]=L"MikuMikuDesktopPerchPersona";
         constexpr wchar_t MemoryClass[]=L"MikuMikuDesktopPerchMemory";
         constexpr wchar_t MemoryBulkClass[]=L"MikuMikuDesktopPerchMemoryBulk";
@@ -69,6 +69,7 @@ namespace MikuMikuDesktopPerch
             std::function<void(const SettingsChoice&)> onApply;
             std::function<void(int,int)> onLight;
             std::function<void()> onCheckUpdate;
+            bool irodoriVoices=false;   // the list of voices holds Irodori-TTS's
             std::string sample;     // the sample voice playing (PlaySound reads it from here)
             std::vector<std::wstring> fonts;   // the bubble font choices (after the bubbles' own)
             int dpi=96;
@@ -104,10 +105,13 @@ namespace MikuMikuDesktopPerch
             state.pages.emplace_back();
         }
 
+        void UpdateVoiceMode();
+
         void ShowPage(int page)
         {
             for(size_t p=0;p<state.pages.size();++p)
                 for(HWND c:state.pages[p])ShowWindow(c,static_cast<int>(p)==page?SW_SHOWNA:SW_HIDE);
+            UpdateVoiceMode();   // two of its controls share a place
         }
 
         void Check(int id,bool on){CheckDlgButton(state.window,id,on?BST_CHECKED:BST_UNCHECKED);}
@@ -150,7 +154,7 @@ namespace MikuMikuDesktopPerch
 
         void Combo(int id,int x,int y,int w){Add(L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,x,y,w,240,id);}
 
-        void UpdateVoiceMode();
+        void ShowOwnVoice(bool irodori);
 
         // "Auto" (the GPU Windows picks for this app), then each GPU by name, the one drawing now
         // marked. The item data is the place in state.choice.gpus plus one (0: auto); a chosen
@@ -282,25 +286,23 @@ namespace MikuMikuDesktopPerch
             y+=28;
             CheckBox(IdVoice,T(L"声で話す",L"Voice"),28,y+166,140,s.voice);
             Combo(IdVoiceList,170,y+164,128);
-            {
-                HWND list=GetDlgItem(state.window,IdVoiceList);
-                const std::wstring label=own.voiceName.empty()?T(L"声 ",L"Voice ")+std::to_wstring(own.voiceSpeaker):own.voiceName;
-                const auto index=SendMessageW(list,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label.c_str()));
-                SendMessageW(list,CB_SETITEMDATA,index,own.voiceSpeaker);
-                SendMessageW(list,CB_SETCURSEL,index,0);
-            }
+            ShowOwnVoice(!s.voiceDirect&&IsIrodori(s.voiceEndpoint));
             Add(L"BUTTON",T(L"試聴",L"Listen"),BS_PUSHBUTTON|WS_TABSTOP,304,y+163,56,26,IdVoiceSample);
             Add(L"BUTTON",T(L"一覧を取得",L"Get list"),BS_PUSHBUTTON|WS_TABSTOP,366,y+163,70,26,IdVoiceFetch);
             Combo(IdVoiceMode,46,y+192,120);
-            FillCombo(IdVoiceMode,{{L"VOICEVOX",VoiceVoicevox},{L"AivisSpeech",VoiceAivisSpeech},{T(L"VOICEVOXのファイル",L"VOICEVOX files"),VoiceFiles}},
-                      s.voiceDirect?VoiceFiles:IsAivisSpeech(s.voiceEndpoint)?VoiceAivisSpeech:VoiceVoicevox,L"");
+            FillCombo(IdVoiceMode,{{L"VOICEVOX",VoiceVoicevox},{L"AivisSpeech",VoiceAivisSpeech},{L"Irodori-TTS",VoiceIrodori},{T(L"VOICEVOXのファイル",L"VOICEVOX files"),VoiceFiles}},
+                      s.voiceDirect?VoiceFiles:IsAivisSpeech(s.voiceEndpoint)?VoiceAivisSpeech:IsIrodori(s.voiceEndpoint)?VoiceIrodori:VoiceVoicevox,L"");
             Add(L"EDIT",s.voiceFolder.c_str(),ES_AUTOHSCROLL|WS_BORDER|WS_TABSTOP,170,y+192,190,24,IdVoiceFolder);
             SendDlgItemMessageW(state.window,IdVoiceFolder,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(T(L"VOICEVOXのフォルダ",L"VOICEVOX folder")));
             Add(L"BUTTON",T(L"参照...",L"Browse..."),BS_PUSHBUTTON|WS_TABSTOP,366,y+191,70,26,IdVoiceBrowse);
-            Label(T(L"スタイルの強さ",L"Style strength"),46,y+222,120);
+            Add(L"STATIC",L"",SS_LEFT,46,y+225,120,20,IdVoiceStrengthLabel);
             Combo(IdVoiceStrength,170,y+220,190);
             FillCombo(IdVoiceStrength,{{T(L"0.5（弱め）",L"0.5 (weak)"),50},{T(L"1.0（標準）",L"1.0 (standard)"),100},{T(L"1.5（強め）",L"1.5 (strong)"),150},{T(L"2.0（とても強い）",L"2.0 (very strong)"),200}},
                       s.voiceStyleStrength,std::to_wstring(s.voiceStyleStrength/100)+L"."+std::to_wstring(s.voiceStyleStrength/10%10)+std::to_wstring(s.voiceStyleStrength%10));
+            // In the style strength's place with Irodori-TTS: the voice in words.
+            Add(L"EDIT",own.irodoriCaption.c_str(),ES_AUTOHSCROLL|WS_BORDER|WS_TABSTOP,170,y+220,266,24,IdVoiceCaption);
+            SendDlgItemMessageW(state.window,IdVoiceCaption,EM_SETLIMITTEXT,300,0);
+            SendDlgItemMessageW(state.window,IdVoiceCaption,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(T(L"例：落ち着いた低めの女性の声",L"e.g. 落ち着いた低めの女性の声")));
             UpdateVoiceMode();
             // The desktop's bubbles and the mini games'.
             y=top+288;
@@ -427,32 +429,87 @@ namespace MikuMikuDesktopPerch
         // Where the voice comes from, as the window shows it now (an engine or VOICEVOX's files).
         // AivisSpeech is at its own address; VOICEVOX at the one in the settings file (another
         // compatible engine's, edited in by hand, is kept).
+        std::wstring VoiceCaption()
+        {
+            wchar_t caption[512]{};
+            GetDlgItemTextW(state.window,IdVoiceCaption,caption,512);
+            return caption;
+        }
+
+        // The voice chosen in the list, into the character's own settings (those of Irodori-TTS are
+        // kept apart from the others').
+        void ReadVoice(CharacterSettings& own)
+        {
+            HWND list=GetDlgItem(state.window,IdVoiceList);
+            const auto index=SendMessageW(list,CB_GETCURSEL,0,0);
+            if(index==CB_ERR)return;
+            const auto length=static_cast<size_t>(SendMessageW(list,CB_GETLBTEXTLEN,index,0));
+            std::wstring name(length+1,L'\0');
+            SendMessageW(list,CB_GETLBTEXT,index,reinterpret_cast<LPARAM>(name.data()));
+            name.resize(length);
+            if(state.irodoriVoices){own.irodoriVoice=name;return;}
+            own.voiceSpeaker=ComboValue(IdVoiceList,own.voiceSpeaker);
+            own.voiceName=name;
+        }
+
+        // The list with the character's own voice alone (until the list is fetched).
+        void ShowOwnVoice(bool irodori)
+        {
+            const CharacterSettings& own=state.choice.mascot;
+            state.irodoriVoices=irodori;
+            HWND list=GetDlgItem(state.window,IdVoiceList);
+            const std::wstring label=irodori?own.irodoriVoice:own.voiceName.empty()?T(L"声 ",L"Voice ")+std::to_wstring(own.voiceSpeaker):own.voiceName;
+            SendMessageW(list,CB_RESETCONTENT,0,0);
+            const auto index=SendMessageW(list,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label.c_str()));
+            SendMessageW(list,CB_SETITEMDATA,index,irodori?0:own.voiceSpeaker);
+            SendMessageW(list,CB_SETCURSEL,index,0);
+        }
+
         VoiceSource CurrentVoiceSource()
         {
             wchar_t folder[MAX_PATH]{};
             GetDlgItemTextW(state.window,IdVoiceFolder,folder,MAX_PATH);
             const int mode=ComboValue(IdVoiceMode,VoiceVoicevox);
             const std::wstring& endpoint=state.choice.settings.voiceEndpoint;
-            return {mode==VoiceFiles,mode==VoiceAivisSpeech?AivisSpeechEndpoint:IsAivisSpeech(endpoint)?VoicevoxEndpoint:endpoint,folder,
-                    ComboValue(IdVoiceStrength,state.choice.settings.voiceStyleStrength)/100.0};
+            CharacterSettings own=state.choice.mascot;
+            ReadVoice(own);
+            const std::wstring address=mode==VoiceAivisSpeech?AivisSpeechEndpoint
+                                      :mode==VoiceIrodori?(IsIrodori(endpoint)?endpoint:std::wstring(IrodoriEndpoint))
+                                      :IsAivisSpeech(endpoint)||IsIrodori(endpoint)?std::wstring(VoicevoxEndpoint):endpoint;
+            return {mode==VoiceFiles,address,folder,
+                    ComboValue(IdVoiceStrength,state.choice.settings.voiceStyleStrength)/100.0,own.irodoriVoice,VoiceCaption()};
         }
 
         // What to start when the engine does not answer.
         const wchar_t* StartEngineHint()
         {
+            if(ComboValue(IdVoiceMode,VoiceVoicevox)==VoiceIrodori)
+                return T(L"\n\nIrodori-TTS-Server を起動しているか確かめてから、もう一度押してください。",L"\n\nCheck that Irodori-TTS-Server is running, then press it again.");
             return ComboValue(IdVoiceMode,VoiceVoicevox)==VoiceAivisSpeech
                 ?T(L"\n\nAivisSpeech を起動してから、もう一度押してください。",L"\n\nStart AivisSpeech, then press it again.")
                 :T(L"\n\nVOICEVOX（または互換の音声エンジン）を起動してから、もう一度押してください。",L"\n\nStart VOICEVOX (or a compatible voice engine), then press it again.");
         }
 
         // The folder only matters when VOICEVOX's files are used directly, the style strength
-        // with AivisSpeech.
+        // with AivisSpeech, the description (in the same place) with Irodori-TTS.
         void UpdateVoiceMode()
         {
             const int mode=ComboValue(IdVoiceMode,VoiceVoicevox);
             EnableWindow(GetDlgItem(state.window,IdVoiceFolder),mode==VoiceFiles);
             EnableWindow(GetDlgItem(state.window,IdVoiceBrowse),mode==VoiceFiles);
             EnableWindow(GetDlgItem(state.window,IdVoiceStrength),mode==VoiceAivisSpeech);
+            const bool irodori=mode==VoiceIrodori;
+            SetDlgItemTextW(state.window,IdVoiceStrengthLabel,irodori?T(L"声や話し方の説明",L"Voice in words"):T(L"スタイルの強さ",L"Style strength"));
+            if(GetWindowLongW(GetDlgItem(state.window,IdVoiceMode),GWL_STYLE)&WS_VISIBLE)   // its tab is the one shown
+            {
+                ShowWindow(GetDlgItem(state.window,IdVoiceStrength),irodori?SW_HIDE:SW_SHOWNA);
+                ShowWindow(GetDlgItem(state.window,IdVoiceCaption),irodori?SW_SHOWNA:SW_HIDE);
+            }
+            if(irodori!=state.irodoriVoices)
+            {
+                ReadVoice(state.choice.mascot);
+                ShowOwnVoice(irodori);
+            }
         }
 
         // A folder picked into the box id.
@@ -508,12 +565,13 @@ namespace MikuMikuDesktopPerch
             }
             HWND list=GetDlgItem(state.window,IdVoiceList);
             const int current=ComboValue(IdVoiceList,state.choice.mascot.voiceSpeaker);
+            const std::wstring currentName=CurrentVoiceSource().voice;
             SendMessageW(list,CB_RESETCONTENT,0,0);
             for(const auto& [name,id]:voices)
             {
                 const auto index=SendMessageW(list,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(name.c_str()));
                 SendMessageW(list,CB_SETITEMDATA,index,id);
-                if(id==current)SendMessageW(list,CB_SETCURSEL,index,0);
+                if(state.irodoriVoices?name==currentName:id==current)SendMessageW(list,CB_SETCURSEL,index,0);
             }
             if(SendMessageW(list,CB_GETCURSEL,0,0)==CB_ERR)SendMessageW(list,CB_SETCURSEL,0,0);
             SendMessageW(list,CB_SHOWDROPDOWN,TRUE,0);
@@ -1321,19 +1379,8 @@ namespace MikuMikuDesktopPerch
                 s.voiceStyleStrength=static_cast<int>(source.styleStrength*100.0+0.5);
                 s.voiceFolder=source.folder;
             }
-            own.voiceSpeaker=ComboValue(IdVoiceList,own.voiceSpeaker);
-            {
-                HWND list=GetDlgItem(state.window,IdVoiceList);
-                const auto index=SendMessageW(list,CB_GETCURSEL,0,0);
-                if(index!=CB_ERR)
-                {
-                    const auto length=static_cast<size_t>(SendMessageW(list,CB_GETLBTEXTLEN,index,0));
-                    std::wstring name(length+1,L'\0');
-                    SendMessageW(list,CB_GETLBTEXT,index,reinterpret_cast<LPARAM>(name.data()));
-                    name.resize(length);
-                    own.voiceName=name;
-                }
-            }
+            ReadVoice(own);
+            own.irodoriCaption=VoiceCaption();
             return c;
         }
 
